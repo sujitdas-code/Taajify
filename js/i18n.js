@@ -187,11 +187,12 @@ const D = {
 };
 
 // t("cart.sendTo", { amount: "₹300" }); falls back to English, then to the key itself.
-export function t(key, vars) {
-  let s = D[lang][key] ?? D.en[key] ?? key;
+export function tr(l, key, vars) {
+  let s = D[l][key] ?? D.en[key] ?? key;
   if (vars && typeof s === "string") for (const k in vars) s = s.split("{" + k + "}").join(vars[k]);
   return s;
 }
+export const t = (key, vars) => tr(lang, key, vars);
 
 export function gramsLabel(g) {
   if (g >= 1000) {
@@ -208,7 +209,8 @@ export function dateLabel(dateStr) {
   return `${D[lang].days[dt.getUTCDay()]}, ${d} ${D[lang].months[m - 1]}`;
 }
 
-export function authErrorText(e) {
+export function authErrorText(e, l = lang) {
+  const t = (k) => tr(l, k);
   const c = e && e.code ? e.code : "";
   if (["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found", "auth/invalid-login-credentials"].includes(c)) return t("auth.bad");
   if (c === "auth/email-already-in-use") return t("auth.exists");

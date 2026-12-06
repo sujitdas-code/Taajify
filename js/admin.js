@@ -5,16 +5,32 @@ import {
 } from "./fb.js";
 import * as U from "./util.js";
 import { startGate } from "./gate.js";
+import { authErrorText } from "./i18n.js";
 
-const { esc, rs, gramsLabel, toast } = U;
+const { esc, rs, toast } = U;
+
+// Admin is English only, so these do not use the customer language setting.
+const STATUS = { placed: "Order placed", at_market: "At the market", out_for_delivery: "Out for delivery", delivered: "Delivered", cancelled: "Cancelled" };
+const PAY_METHOD = { cod: "Cash on delivery", upi_delivery: "UPI on delivery", upi_now: "UPI in advance" };
+const CATEGORIES = { fish: "Fish", chicken: "Chicken", meat: "Meat", veg: "Vegetables" };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function dateLabel(ds) {
+  const [y, m, d] = ds.split("-").map(Number);
+  return `${DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]}, ${d} ${MONTHS[m - 1]}`;
+}
+function gramsLabel(g) {
+  if (g < 1000) return g + " g";
+  return String(+(g / 1000).toFixed(2)) + " kg";
+}
 const root = document.getElementById("app");
 
-startGate({ root, role: "admin", title: "অ্যাডমিন লগ ইন", onReady: initAdmin });
+startGate({ root, role: "admin", title: "Admin login", onReady: initAdmin });
 
 const DEFAULT_FISH = [
-  { nameBn: "রুই", nameEn: "Rui", pricePerKg: 180, sizeNote: "ওজন ~1.2 কেজি+", available: true },
-  { nameBn: "কাতলা", nameEn: "Katla", pricePerKg: 250, sizeNote: "ওজন ~1.7 কেজি+", available: true },
-  { nameBn: "ইলিশ", nameEn: "Hilsa", pricePerKg: 800, sizeNote: "ওজন ~700 গ্রাম+", available: true },
+  { nameBn: "রুই", nameEn: "Rui", pricePerKg: 180, sizeNote: "~1.2 kg+", available: true },
+  { nameBn: "কাতলা", nameEn: "Katla", pricePerKg: 250, sizeNote: "~1.7 kg+", available: true },
+  { nameBn: "ইলিশ", nameEn: "Hilsa", pricePerKg: 800, sizeNote: "~700 g+", available: true },
   // Prices not known yet: hidden from customers until the admin sets a price and ticks "available".
   { nameBn: "মাগুর", nameEn: "Magur", pricePerKg: 0, sizeNote: "", available: false },
   { nameBn: "বাটা", nameEn: "Bata", pricePerKg: 0, sizeNote: "", available: false }
@@ -34,10 +50,10 @@ function initAdmin() {
   root.className = "app wide";
   root.innerHTML = `
     <div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify">
-      <div class="row"><span class="muted small">অ্যাডমিন</span><button class="btn sm ghost" id="logout">লগ আউট</button></div></div>
+      <div class="row"><span class="muted small">Admin</span><button class="btn sm ghost" id="logout">Log out</button></div></div>
     <div class="atabs" id="tabs"></div>
     <div id="content"></div>`;
-  document.getElementById("logout").onclick = () => { if (confirm("লগ আউট করবেন?")) signOut(auth); };
+  document.getElementById("logout").onclick = () => { if (confirm("Log out?")) signOut(auth); };
   const $content = document.getElementById("content");
   const $tabs = document.getElementById("tabs");
   const err = (e) => console.error(e);
@@ -77,7 +93,7 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "অর্ডার"], ["fish", "মাছ ও দাম"], ["partners", "ডেলিভারি পার্টনার"], ["refunds", "রিফান্ড"], ["settings", "সেটিংস"]];
+    const tabs = [["orders", "Orders"], ["fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) =>
       `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
     $content.innerHTML = { orders: ordersTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, settings: settingsTab }[A.tab]();
@@ -102,10 +118,10 @@ function initAdmin() {
   // ------------------------------------------------------------ orders tab
   function payLine(o) {
     const p = o.payment || {};
-    const m = U.PAY_METHOD[p.method] || p.method || "";
-    if (p.status === "paid") return `${m} · <span class="badge delivered">পেমেন্ট পাওয়া গেছে</span>`;
-    if (p.method === "upi_now") return `${m} · <span class="badge warn">যাচাই বাকি</span> UTR: <b>${esc(p.utr)}</b>`;
-    return `${m} · ${o.codCollected ? '<span class="badge">ডেলিভারি বয় টাকা নিয়েছে</span>' : '<span class="badge warn">টাকা বাকি</span>'}`;
+    const m = PAY_METHOD[p.method] || p.method || "";
+    if (p.status === "paid") return `${m} · <span class="badge delivered">Payment received</span>`;
+    if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${esc(p.utr)}</b>`;
+    return `${m} · ${o.codCollected ? '<span class="badge">Cash collected by partner</span>' : '<span class="badge warn">Cash pending</span>'}`;
   }
 
   function orderCard(o) {
@@ -117,29 +133,29 @@ function initAdmin() {
     const paid = o.payment?.status === "paid";
     return `<div class="ocard ${cancelled ? "cancelled" : ""}">
       <div class="hd"><div><b>#${U.shortId(o.id)}</b> · <b>${esc(o.customerName)}</b>
-        <span class="muted small">· ${esc(o.deliverySlot)} · অর্ডার ${timeLabel(createdMs(o))}</span></div>
-        <span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${U.STATUS[o.status] || o.status}</span></div>
+        <span class="muted small">· ${esc(o.deliverySlot)} · ordered ${timeLabel(createdMs(o))}</span></div>
+        <span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${STATUS[o.status] || o.status}</span></div>
       <div class="row wrap mt-s small">
         <a href="tel:${phone}">📞 ${esc(o.phone)}</a>
         <a target="_blank" rel="noopener" href="https://wa.me/91${phone}">WhatsApp</a>
-        <a target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">📍 ম্যাপ</a>
+        <a target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">📍 Map</a>
       </div>
       <div class="small mt-s"><span class="pill">${esc(a.type || "")}</span> ${esc(a.room || "")}, ${esc(a.area || "")}${a.landmark ? " (" + esc(a.landmark) + ")" : ""}</div>
       <div class="mt-s">${(o.items || []).map((i) =>
-        `<div class="line"><span>${esc(i.nameBn)} <span class="muted">· ${gramsLabel(i.grams)} × ${rs(i.pricePerKg)}</span></span><span>${rs(i.amount)}</span></div>`).join("")}
-        <div class="line"><span class="muted">ডেলিভারি</span><span>${rs(o.deliveryCharge)}</span></div>
-        <div class="line tot"><span>মোট</span><span>${rs(o.total)}</span></div></div>
+        `<div class="line"><span>${esc(U.fishTitle(i))} <span class="muted">· ${gramsLabel(i.grams)} × ${rs(i.pricePerKg)}</span></span><span>${rs(i.amount)}</span></div>`).join("")}
+        <div class="line"><span class="muted">Delivery</span><span>${rs(o.deliveryCharge)}</span></div>
+        <div class="line tot"><span>Total</span><span>${rs(o.total)}</span></div></div>
       <div class="small mt-s">${payLine(o)}</div>
-      ${o.rating ? `<div class="small mt-s">রেটিং: <span style="color:#f0a500">${"★".repeat(o.rating)}</span></div>` : ""}
+      ${o.rating ? `<div class="small mt-s">Rating: <span style="color:#f0a500">${"★".repeat(o.rating)}</span></div>` : ""}
       ${cancelled ? "" : `<div class="ctl">
-        <select data-act="status" data-id="${o.id}">${Object.entries(U.STATUS).map(([k, l]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <select data-act="status" data-id="${o.id}">${Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <select data-act="assign" data-id="${o.id}">
-          <option value="">ডেলিভারি পার্টনার: কেউ না</option>
+          <option value="">Delivery partner: none</option>
           ${partners.map((p) => `<option value="${p.id}" ${o.deliveryPartnerUid === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
-          ${hasCurrent ? "" : `<option value="${o.deliveryPartnerUid}" selected>${esc(o.deliveryPartnerName || "বন্ধ করা পার্টনার")}</option>`}
+          ${hasCurrent ? "" : `<option value="${o.deliveryPartnerUid}" selected>${esc(o.deliveryPartnerName || "Disabled partner")}</option>`}
         </select>
-        ${paid ? `<button class="btn sm ghost" data-act="unpaid" data-id="${o.id}">পেমেন্ট আনডু</button>`
-               : `<button class="btn sm green" data-act="paid" data-id="${o.id}">টাকা পেয়েছি ✓</button>`}
+        ${paid ? `<button class="btn sm ghost" data-act="unpaid" data-id="${o.id}">Undo payment</button>`
+               : `<button class="btn sm green" data-act="paid" data-id="${o.id}">Mark paid ✓</button>`}
       </div>`}
     </div>`;
   }
@@ -158,25 +174,25 @@ function initAdmin() {
         <button class="btn sm ghost" data-act="shift" data-n="-1">◀</button>
         <input type="date" id="date" value="${d}" style="width:auto">
         <button class="btn sm ghost" data-act="shift" data-n="1">▶</button>
-        <button class="btn sm light" data-act="today" data-n="0">আজ</button>
-        <button class="btn sm light" data-act="today" data-n="1">কাল</button>
+        <button class="btn sm light" data-act="today" data-n="0">Today</button>
+        <button class="btn sm light" data-act="today" data-n="1">Tomorrow</button>
         <span class="grow"></span>
-        <b>${U.dateLabel(d)}</b>
+        <b>${dateLabel(d)}</b>
       </div>
-      ${closed ? `<div class="banner err row between"><span>এই তারিখের বুকিং বন্ধ আছে।</span><button class="btn sm" data-act="toggle-date">চালু করুন</button></div>`
-               : `<div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn sm ghost" data-act="toggle-date">এই তারিখের বুকিং বন্ধ করুন</button></div>`}
+      ${closed ? `<div class="banner err row between"><span>Booking is closed for this date.</span><button class="btn sm" data-act="toggle-date">Reopen</button></div>`
+               : `<div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn sm ghost" data-act="toggle-date">Close booking for this date</button></div>`}
       <div class="box">
-        <div class="row between"><h3 style="margin:0">বাজারের হিসাব</h3>
-          <span class="muted small">${active.length}টি অর্ডার · ${rs(revenue)}</span></div>
-        ${agg.length ? `<table class="t mt-s"><tr><th>মাছ</th><th class="num">মোট</th><th class="num">অর্ডার</th></tr>
+        <div class="row between"><h3 style="margin:0">Market list</h3>
+          <span class="muted small">${active.length} orders · ${rs(revenue)}</span></div>
+        ${agg.length ? `<table class="t mt-s"><tr><th>Item</th><th class="num">Total</th><th class="num">Orders</th></tr>
           ${agg.map((r) => `<tr><td><b>${esc(r.nameBn)}</b> <span class="muted">${esc(r.nameEn || "")}</span></td>
             <td class="num"><b>${gramsLabel(r.grams)}</b></td><td class="num">${r.orders}</td></tr>`).join("")}</table>`
-          : '<div class="muted mt-s">এই তারিখে এখনো কোনো অর্ডার নেই।</div>'}
+          : '<div class="muted mt-s">No orders for this date yet.</div>'}
         ${agg.length ? `<div class="row wrap mt">
-          <button class="btn sm ghost" data-act="copy-list">লিস্ট কপি করুন</button>
-          ${placed ? `<button class="btn sm" data-act="bulk-market">${placed}টি অর্ডার → "বাজারে"</button>` : ""}
+          <button class="btn sm ghost" data-act="copy-list">Copy list</button>
+          ${placed ? `<button class="btn sm" data-act="bulk-market">${placed} orders → "At the market"</button>` : ""}
         </div>` : ""}
-        ${pendingUpi ? `<div class="banner mt-s">${pendingUpi}টি অর্ডারের UPI পেমেন্ট যাচাই বাকি।</div>` : ""}
+        ${pendingUpi ? `<div class="banner mt-s">${pendingUpi} order(s) with UPI payment still to verify.</div>` : ""}
       </div>
       ${list.map(orderCard).join("")}`;
   }
@@ -184,24 +200,24 @@ function initAdmin() {
   // ------------------------------------------------------------ fish tab
   function fishTab() {
     if (!A.fish.length) {
-      return `<div class="box center" style="padding:30px 10px">এখনো কোনো পণ্য নেই।
+      return `<div class="box center" style="padding:30px 10px">No products yet.
         <div class="row mt" style="justify-content:center">
-          <button class="btn" data-act="fish-seed">রুই, কাতলা, ইলিশ, মাগুর, বাটা যোগ করুন</button>
-          <button class="btn ghost" data-act="fish-new">নতুন যোগ করুন</button></div>
-        <div class="muted small mt-s">(মাগুর ও বাটার দাম বসিয়ে "আছে" টিক দিন। বাকি মাছ ও সব ছবি নিজে যোগ করুন।)</div></div>`;
+          <button class="btn" data-act="fish-seed">Add Rui, Katla, Hilsa, Magur, Bata</button>
+          <button class="btn ghost" data-act="fish-new">Add new</button></div>
+        <div class="muted small mt-s">(Set a price for Magur and Bata and tick "Available". Add the other fish and all photos yourself.)</div></div>`;
     }
-    return `<div class="row between"><h3 style="margin:10px 0">মাছ ও দাম</h3><button class="btn sm" data-act="fish-new">+ নতুন</button></div>
+    return `<div class="row between"><h3 style="margin:10px 0">Fish & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
       <div class="box">${A.fish.map((f) => `
         <div class="fishrow">
           ${f.image ? `<img class="thumb" src="${esc(f.image)}" alt="">` : '<div class="thumb"></div>'}
           <div class="grow"><b>${esc(f.nameBn)}</b> <span class="muted">${esc(f.nameEn || "")}</span>
-            <div class="muted small">${esc(U.CATEGORIES[f.category || "fish"] || "")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div>
-          <div class="row"><span>₹</span><input class="price" type="number" inputmode="decimal" min="1" step="1" value="${f.pricePerKg}" data-act="price" data-id="${f.id}"><span class="muted small">/কেজি</span></div>
-          <label class="row small"><input type="checkbox" data-act="avail" data-id="${f.id}" ${f.available === false ? "" : "checked"}> আছে</label>
-          <button class="btn sm ghost" data-act="fish-edit" data-id="${f.id}">এডিট</button>
-          <button class="btn sm danger" data-act="fish-del" data-id="${f.id}">মুছুন</button>
+            <div class="muted small">${esc(CATEGORIES[f.category || "fish"] || "")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div>
+          <div class="row"><span>₹</span><input class="price" type="number" inputmode="decimal" min="1" step="1" value="${f.pricePerKg}" data-act="price" data-id="${f.id}"><span class="muted small">/kg</span></div>
+          <label class="row small"><input type="checkbox" data-act="avail" data-id="${f.id}" ${f.available === false ? "" : "checked"}> Available</label>
+          <button class="btn sm ghost" data-act="fish-edit" data-id="${f.id}">Edit</button>
+          <button class="btn sm danger" data-act="fish-del" data-id="${f.id}">Delete</button>
         </div>`).join("")}</div>
-      <div class="muted small mt-s">দাম বদলালে সঙ্গে সঙ্গে সব কাস্টমারের ফোনে বদলে যায়। যেসব অর্ডার আগে হয়ে গেছে তাদের দাম বদলায় না।</div>`;
+      <div class="muted small mt-s">A price change shows on all customers' phones immediately. Orders already placed keep their old price.</div>`;
   }
 
   function openFishForm(id) {
@@ -210,20 +226,20 @@ function initAdmin() {
     ov.className = "overlay";
     ov.id = "fishform";
     ov.innerHTML = `<div class="sheet">
-      <h3 style="margin:0 0 6px">${f ? "পণ্য এডিট" : "নতুন পণ্য"}</h3>
-      <label class="f">বাংলা নাম *</label><input id="f-bn" type="text" value="${esc(f?.nameBn || "")}">
-      <label class="f">English নাম</label><input id="f-en" type="text" value="${esc(f?.nameEn || "")}">
-      <div class="row"><div class="grow"><label class="f">দাম (₹ / কেজি) *</label><input id="f-price" type="number" inputmode="decimal" min="1" value="${f?.pricePerKg ?? ""}"></div>
-        <div class="grow"><label class="f">ক্যাটেগরি</label><select id="f-cat">${Object.entries(U.CATEGORIES).map(([k, l]) =>
+      <h3 style="margin:0 0 6px">${f ? "Edit product" : "New product"}</h3>
+      <label class="f">Bengali name *</label><input id="f-bn" type="text" value="${esc(f?.nameBn || "")}">
+      <label class="f">English name</label><input id="f-en" type="text" value="${esc(f?.nameEn || "")}">
+      <div class="row"><div class="grow"><label class="f">Price (₹ / kg) *</label><input id="f-price" type="number" inputmode="decimal" min="1" value="${f?.pricePerKg ?? ""}"></div>
+        <div class="grow"><label class="f">Category</label><select id="f-cat">${Object.entries(CATEGORIES).map(([k, l]) =>
           `<option value="${k}" ${(f?.category || "fish") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
-      <label class="f">ওজন/সাইজ নোট (ঐচ্ছিক, যেমন: ওজন ~1.2 কেজি+)</label><input id="f-note" type="text" value="${esc(f?.sizeNote || "")}">
-      <label class="f">সার্চের অন্য নাম (ঐচ্ছিক, কমা দিয়ে)</label><input id="f-alias" type="text" value="${esc((f?.aliases || []).join(", "))}">
-      <label class="f">দেখানোর ক্রম (ছোট নম্বর আগে)</label><input id="f-order" type="number" value="${f?.order ?? (A.fish.length + 1)}">
-      <label class="f">ছবি</label>
+      <label class="f">Size note (optional, e.g. ~1.2 kg+)</label><input id="f-note" type="text" value="${esc(f?.sizeNote || "")}">
+      <label class="f">Other search names (optional, comma separated)</label><input id="f-alias" type="text" value="${esc((f?.aliases || []).join(", "))}">
+      <label class="f">Display order (smaller first)</label><input id="f-order" type="number" value="${f?.order ?? (A.fish.length + 1)}">
+      <label class="f">Photo</label>
       ${f?.image ? `<img id="f-prev" class="thumb" style="width:90px;height:90px" src="${esc(f.image)}" alt="">` : '<img id="f-prev" class="thumb hidden" style="width:90px;height:90px" alt="">'}
       <input id="f-file" type="file" accept="image/*" class="mt-s">
-      <label class="f">অথবা ছবির লিঙ্ক</label><input id="f-url" type="text" placeholder="https://… বা images/rui.jpg" value="${f?.image && !f.image.startsWith("data:") ? esc(f.image) : ""}">
-      <div class="row mt"><button class="btn ghost" data-act="fish-cancel">বাদ দিন</button><button class="btn green grow" data-act="fish-save" data-id="${f ? f.id : ""}">সেভ</button></div>
+      <label class="f">Or photo link</label><input id="f-url" type="text" placeholder="https://… or images/rui.jpg" value="${f?.image && !f.image.startsWith("data:") ? esc(f.image) : ""}">
+      <div class="row mt"><button class="btn ghost" data-act="fish-cancel">Cancel</button><button class="btn green grow" data-act="fish-save" data-id="${f ? f.id : ""}">Save</button></div>
     </div>`;
     document.body.appendChild(ov);
     ov.querySelector("#f-file").addEventListener("change", async (e) => {
@@ -234,7 +250,7 @@ function initAdmin() {
         const p = ov.querySelector("#f-prev");
         p.src = url; p.classList.remove("hidden");
         p.dataset.data = url;
-      } catch (x) { toast("ছবি পড়া যায়নি"); }
+      } catch (x) { toast("Could not read the image"); }
     });
   }
 
@@ -242,13 +258,13 @@ function initAdmin() {
     const g = (s) => document.querySelector("#fishform " + s);
     const nameBn = g("#f-bn").value.trim();
     const price = Number(g("#f-price").value);
-    if (!nameBn) return toast("বাংলা নাম লিখুন");
-    if (!(price > 0)) return toast("সঠিক দাম দিন");
+    if (!nameBn) return toast("Enter the Bengali name");
+    if (!(price > 0)) return toast("Enter a valid price");
     const prev = g("#f-prev");
     const urlText = g("#f-url").value.trim();
     const existing = id ? A.fish.find((x) => x.id === id) : null;
     const image = prev.dataset.data || urlText || (existing?.image && existing.image.startsWith("data:") && !urlText ? existing.image : "") || "";
-    if (image.length > 700000) return toast("ছবি অনেক বড়, ছোট ছবি দিন");
+    if (image.length > 700000) return toast("Image is too large, use a smaller one");
     const data = {
       nameBn, nameEn: g("#f-en").value.trim(), pricePerKg: price, category: g("#f-cat").value,
       sizeNote: g("#f-note").value.trim(),
@@ -260,41 +276,41 @@ function initAdmin() {
       const ref = id ? doc(db, "fish", id) : doc(collection(db, "fish"));
       await setDoc(ref, data, { merge: true });
       document.getElementById("fishform")?.remove();
-      toast("সেভ হয়েছে");
-    } catch (e) { console.error(e); toast("সেভ হয়নি"); }
+      toast("Saved");
+    } catch (e) { console.error(e); toast("Could not save"); }
   }
 
   async function seedFish() {
     const b = writeBatch(db);
     DEFAULT_FISH.forEach((f, i) => b.set(doc(collection(db, "fish")), { ...f, category: "fish", aliases: [], image: "", order: i + 1 }));
     await b.commit();
-    toast("৯টা মাছ যোগ হয়েছে");
+    toast("5 fish added");
   }
 
   // ------------------------------------------------------------ partners tab
   function partnersTab() {
-    return `<div class="box"><h3>নতুন ডেলিভারি পার্টনার</h3>
+    return `<div class="box"><h3>New delivery partner</h3>
         <form id="partner-form">
-          <label class="f">নাম</label><input id="p-name" type="text" required>
-          <label class="f">মোবাইল নম্বর (এটাই লগ ইন আইডি)</label><input id="p-phone" type="tel" inputmode="numeric" required>
-          <label class="f">পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label><input id="p-pw" type="text" minlength="6" required>
-          <button class="btn green block mt" type="submit">পার্টনার যোগ করুন</button>
+          <label class="f">Name</label><input id="p-name" type="text" required>
+          <label class="f">Mobile number (this is the login ID)</label><input id="p-phone" type="tel" inputmode="numeric" required>
+          <label class="f">Password (at least 6 characters)</label><input id="p-pw" type="text" minlength="6" required>
+          <button class="btn green block mt" type="submit">Add partner</button>
         </form>
-        <div class="muted small mt-s">পার্টনার <b>delivery.html</b> পেজে এই নম্বর আর পাসওয়ার্ড দিয়ে ঢুকবে।</div></div>
-      <div class="box"><h3>পার্টনার তালিকা</h3>
+        <div class="muted small mt-s">The partner logs in on <b>delivery.html</b> with this number and password.</div></div>
+      <div class="box"><h3>Partners</h3>
         ${A.partners.length ? A.partners.map((p) => `<div class="fishrow">
           <div class="grow"><b>${esc(p.name)}</b> <span class="muted">${esc(p.phone || "")}</span></div>
-          <span class="badge ${p.active === false ? "cancelled" : ""}">${p.active === false ? "বন্ধ" : "চালু"}</span>
-          <button class="btn sm ghost" data-act="partner-toggle" data-id="${p.id}">${p.active === false ? "চালু করুন" : "বন্ধ করুন"}</button></div>`).join("")
-          : '<div class="muted">এখনো কেউ নেই</div>'}</div>`;
+          <span class="badge ${p.active === false ? "cancelled" : ""}">${p.active === false ? "Disabled" : "Active"}</span>
+          <button class="btn sm ghost" data-act="partner-toggle" data-id="${p.id}">${p.active === false ? "Enable" : "Disable"}</button></div>`).join("")
+          : '<div class="muted">No partners yet</div>'}</div>`;
   }
 
   async function addPartner() {
     const name = document.getElementById("p-name").value.trim();
     const phone = U.cleanPhone(document.getElementById("p-phone").value);
     const pw = document.getElementById("p-pw").value;
-    if (!name || !U.validPhone(phone)) return toast("নাম আর সঠিক নম্বর দিন");
-    if (pw.length < 6) return toast("পাসওয়ার্ড কমপক্ষে ৬ অক্ষর");
+    if (!name || !U.validPhone(phone)) return toast("Enter a name and a valid number");
+    if (pw.length < 6) return toast("Password must be at least 6 characters");
     const btn = document.querySelector("#partner-form button");
     btn.disabled = true;
     try {
@@ -309,11 +325,11 @@ function initAdmin() {
       }
       await signOut(a2);
       await setDoc(doc(db, "roles", uid), { role: "delivery", name, phone, active: true, createdAt: serverTimestamp() });
-      toast("পার্টনার যোগ হয়েছে");
+      toast("Partner added");
       document.getElementById("partner-form").reset();
     } catch (e) {
       console.error(e);
-      toast(e.code === "auth/invalid-credential" ? "এই নম্বরে অন্য পাসওয়ার্ডে অ্যাকাউন্ট আছে" : U.authErrorText(e));
+      toast(e.code === "auth/invalid-credential" ? "An account with this number already exists with a different password" : authErrorText(e, "en"));
     }
     btn.disabled = false;
   }
@@ -321,51 +337,51 @@ function initAdmin() {
   // ------------------------------------------------------------ refunds tab
   function refundsTab() {
     const list = refundList();
-    return `<h3 style="margin:10px 0">রিফান্ড বাকি</h3>
+    return `<h3 style="margin:10px 0">Refunds due</h3>
       ${list.length ? list.map((o) => `<div class="ocard">
         <div class="hd"><div><b>#${U.shortId(o.id)}</b> · <b>${esc(o.customerName)}</b></div><b>${rs(o.total)}</b></div>
         <div class="row wrap mt-s small"><a href="tel:${U.cleanPhone(o.phone)}">📞 ${esc(o.phone)}</a>
           <a target="_blank" rel="noopener" href="https://wa.me/91${U.cleanPhone(o.phone)}">WhatsApp</a>
-          <span>UTR: <b>${esc(o.payment.utr)}</b></span><span class="muted">${U.dateLabel(o.deliveryDate)}</span></div>
-        <div class="ctl"><button class="btn sm green" data-act="refunded" data-id="${o.id}">ফেরত দিয়েছি ✓</button>
-          <button class="btn sm ghost" data-act="void" data-id="${o.id}">টাকা আসেনি, ফেরতের দরকার নেই</button></div>
-      </div>`).join("") : '<div class="box center">কোনো রিফান্ড বাকি নেই 🎉</div>'}
-      <div class="muted small mt-s">ক্যান্সেল হওয়া অর্ডারে যদি কাস্টমার আগে UPI-তে টাকা পাঠিয়ে থাকে, তাহলে এখানে দেখাবে। নিজের UPI অ্যাপ থেকে টাকা ফেরত দিয়ে এখানে চিহ্ন দিন।</div>`;
+          <span>UTR: <b>${esc(o.payment.utr)}</b></span><span class="muted">${dateLabel(o.deliveryDate)}</span></div>
+        <div class="ctl"><button class="btn sm green" data-act="refunded" data-id="${o.id}">Refunded ✓</button>
+          <button class="btn sm ghost" data-act="void" data-id="${o.id}">Money never arrived, no refund needed</button></div>
+      </div>`).join("") : '<div class="box center">No refunds due 🎉</div>'}
+      <div class="muted small mt-s">Cancelled orders that were prepaid by UPI show up here. Send the money back from your UPI app, then mark it here.</div>`;
   }
 
   // ------------------------------------------------------------ settings tab
   function settingsTab() {
     const s = A.settings;
     const closed = [...(s.closedDates || [])].sort();
-    return `<div class="box"><h3>সেটিংস</h3>
-        <label class="row"><input type="checkbox" id="s-open" ${s.bookingOpen === false ? "" : "checked"}> নতুন বুকিং চালু আছে</label>
-        <div class="row"><div class="grow"><label class="f">ডেলিভারি চার্জ (₹)</label><input id="s-del" type="number" min="0" value="${s.deliveryCharge}"></div>
-          <div class="grow"><label class="f">এর বেশি অর্ডারে আগে UPI (₹)</label><input id="s-pre" type="number" min="0" value="${s.prepaidThreshold}"></div></div>
-        <label class="f">তোমার UPI ID (যেমন name@okhdfcbank)</label><input id="s-upi" type="text" value="${esc(s.upiId)}">
-        <label class="f">WhatsApp নম্বর (কাস্টমার যোগাযোগের জন্য, ১০ ডিজিট)</label><input id="s-wa" type="tel" value="${esc(s.whatsapp)}">
-        <button class="btn green block mt" data-act="settings-save">সেভ করুন</button></div>
-      <div class="box"><h3>বন্ধের তারিখ</h3>
-        <div class="muted small">এই তারিখগুলোতে কাস্টমার বুক করতে পারবে না।</div>
-        <div class="row mt-s"><input type="date" id="s-closed" min="${U.istDate(1)}" style="width:auto"><button class="btn sm" data-act="closed-add">যোগ করুন</button></div>
+    return `<div class="box"><h3>Settings</h3>
+        <label class="row"><input type="checkbox" id="s-open" ${s.bookingOpen === false ? "" : "checked"}> New bookings are open</label>
+        <div class="row"><div class="grow"><label class="f">Delivery charge (₹)</label><input id="s-del" type="number" min="0" value="${s.deliveryCharge}"></div>
+          <div class="grow"><label class="f">UPI in advance above (₹)</label><input id="s-pre" type="number" min="0" value="${s.prepaidThreshold}"></div></div>
+        <label class="f">Your UPI ID (e.g. name@okhdfcbank)</label><input id="s-upi" type="text" value="${esc(s.upiId)}">
+        <label class="f">WhatsApp number (for customers, 10 digits)</label><input id="s-wa" type="tel" value="${esc(s.whatsapp)}">
+        <button class="btn green block mt" data-act="settings-save">Save</button></div>
+      <div class="box"><h3>Closed dates</h3>
+        <div class="muted small">Customers cannot book for these dates.</div>
+        <div class="row mt-s"><input type="date" id="s-closed" min="${U.istDate(1)}" style="width:auto"><button class="btn sm" data-act="closed-add">Add</button></div>
         <div class="chips mt-s">${closed.length ? closed.map((d) =>
-          `<button class="chip on" data-act="closed-del" data-v="${d}">${U.dateLabel(d)} ✕</button>`).join("") : '<span class="muted small">কোনো বন্ধের তারিখ নেই</span>'}</div></div>`;
+          `<button class="chip on" data-act="closed-del" data-v="${d}">${dateLabel(d)} ✕</button>`).join("") : '<span class="muted small">No closed dates</span>'}</div></div>`;
   }
 
   async function saveSettings() {
     const upi = document.getElementById("s-upi").value.trim();
-    if (upi && !/^[\w.\-]{2,}@[A-Za-z0-9.\-]{2,}$/.test(upi)) return toast("UPI ID ঠিক নয়");
+    if (upi && !/^[\w.\-]{2,}@[A-Za-z0-9.\-]{2,}$/.test(upi)) return toast("Invalid UPI ID");
     const data = {
       bookingOpen: document.getElementById("s-open").checked,
       deliveryCharge: Math.max(0, Number(document.getElementById("s-del").value) || 0),
       prepaidThreshold: Math.max(0, Number(document.getElementById("s-pre").value) || 0),
       upiId: upi, whatsapp: U.cleanPhone(document.getElementById("s-wa").value)
     };
-    try { await setDoc(doc(db, "settings", "app"), data, { merge: true }); toast("সেটিংস সেভ হয়েছে"); }
-    catch (e) { console.error(e); toast("সেভ হয়নি"); }
+    try { await setDoc(doc(db, "settings", "app"), data, { merge: true }); toast("Settings saved"); }
+    catch (e) { console.error(e); toast("Could not save"); }
   }
   async function setClosedDates(list) {
     try { await setDoc(doc(db, "settings", "app"), { closedDates: list }, { merge: true }); }
-    catch (e) { console.error(e); toast("সেভ হয়নি"); }
+    catch (e) { console.error(e); toast("Could not save"); }
   }
 
   // ------------------------------------------------------------ order actions
@@ -391,7 +407,7 @@ function initAdmin() {
       b.update(doc(db, "orders", id), patch);
       if (o.deliveryPartnerUid) b.update(doc(db, "deliveries", id), { ...patch, updatedAt: serverTimestamp() });
       await b.commit();
-    } catch (e) { console.error(e); toast("স্ট্যাটাস বদলায়নি"); render(); }
+    } catch (e) { console.error(e); toast("Status was not changed"); render(); }
   }
 
   async function setPaid(id, paid) {
@@ -405,7 +421,7 @@ function initAdmin() {
         b.update(doc(db, "deliveries", id), { collect: U.collectAmount({ ...o, payment: { ...o.payment, status } }) });
       }
       await b.commit();
-    } catch (e) { console.error(e); toast("সেভ হয়নি"); }
+    } catch (e) { console.error(e); toast("Could not save"); }
   }
 
   async function assign(id, uid) {
@@ -422,13 +438,13 @@ function initAdmin() {
         b.set(doc(db, "deliveries", id), deliveryDoc(o, uid, p ? p.name : ""));
       }
       await b.commit();
-      toast(uid ? "পার্টনার ঠিক হয়েছে" : "পার্টনার সরানো হয়েছে");
-    } catch (e) { console.error(e); toast("সেভ হয়নি"); render(); }
+      toast(uid ? "Partner assigned" : "Partner removed");
+    } catch (e) { console.error(e); toast("Could not save"); render(); }
   }
 
   async function bulkMarket() {
     const targets = A.orders.filter((o) => o.status === "placed");
-    if (!targets.length || !confirm(`${targets.length}টি অর্ডার "বাজারে" করবেন?`)) return;
+    if (!targets.length || !confirm(`Mark ${targets.length} orders as "At the market"?`)) return;
     try {
       const b = writeBatch(db);
       targets.forEach((o) => {
@@ -436,15 +452,15 @@ function initAdmin() {
         if (o.deliveryPartnerUid) b.update(doc(db, "deliveries", o.id), { status: "at_market", updatedAt: serverTimestamp() });
       });
       await b.commit();
-      toast("হয়েছে");
-    } catch (e) { console.error(e); toast("হয়নি"); }
+      toast("Done");
+    } catch (e) { console.error(e); toast("Failed"); }
   }
 
   function copyList() {
     const agg = U.aggregateFish(A.orders);
-    const text = `Taajify বাজার লিস্ট – ${U.dateLabel(A.date)}\n` +
+    const text = `Taajify market list – ${dateLabel(A.date)}\n` +
       agg.map((r) => `${r.nameBn}${r.nameEn ? " (" + r.nameEn + ")" : ""} – ${gramsLabel(r.grams)}`).join("\n");
-    navigator.clipboard?.writeText(text).then(() => toast("লিস্ট কপি হয়েছে"));
+    navigator.clipboard?.writeText(text).then(() => toast("List copied"));
   }
 
   // ------------------------------------------------------------ events
@@ -478,24 +494,24 @@ function initAdmin() {
       case "fish-save": saveFish(d.id || null); break;
       case "fish-del": {
         const f = A.fish.find((x) => x.id === d.id);
-        if (f && confirm(`"${f.nameBn}" মুছে ফেলবেন?`)) deleteDoc(doc(db, "fish", d.id)).catch(() => toast("মোছা যায়নি"));
+        if (f && confirm(`Delete "${f.nameBn}"?`)) deleteDoc(doc(db, "fish", d.id)).catch(() => toast("Could not delete"));
         break;
       }
       case "partner-toggle": {
         const p = A.partners.find((x) => x.id === d.id);
-        if (p) updateDoc(doc(db, "roles", p.id), { active: p.active === false }).catch(() => toast("সেভ হয়নি"));
+        if (p) updateDoc(doc(db, "roles", p.id), { active: p.active === false }).catch(() => toast("Could not save"));
         break;
       }
       case "refunded":
-        updateDoc(doc(db, "orders", d.id), { "payment.status": "refunded", "payment.refundedAt": serverTimestamp() }).then(() => toast("রিফান্ড চিহ্নিত হয়েছে")).catch(() => toast("সেভ হয়নি"));
+        updateDoc(doc(db, "orders", d.id), { "payment.status": "refunded", "payment.refundedAt": serverTimestamp() }).then(() => toast("Refund marked")).catch(() => toast("Could not save"));
         break;
       case "void":
-        if (confirm("ফেরতের দরকার নেই বলে চিহ্নিত করবেন?")) updateDoc(doc(db, "orders", d.id), { "payment.status": "void" }).catch(() => toast("সেভ হয়নি"));
+        if (confirm("Mark as no refund needed?")) updateDoc(doc(db, "orders", d.id), { "payment.status": "void" }).catch(() => toast("Could not save"));
         break;
       case "settings-save": saveSettings(); break;
       case "closed-add": {
         const v = document.getElementById("s-closed").value;
-        if (!v) return toast("তারিখ বেছে নিন");
+        if (!v) return toast("Pick a date");
         setClosedDates([...new Set([...(A.settings.closedDates || []), v])]);
         break;
       }
@@ -511,10 +527,10 @@ function initAdmin() {
     else if (d.act === "assign") assign(d.id, t.value);
     else if (d.act === "price") {
       const n = Number(t.value);
-      if (!(n > 0)) { toast("সঠিক দাম দিন"); render(); return; }
-      updateDoc(doc(db, "fish", d.id), { pricePerKg: n }).then(() => toast("দাম বদলেছে")).catch(() => toast("সেভ হয়নি"));
+      if (!(n > 0)) { toast("Enter a valid price"); render(); return; }
+      updateDoc(doc(db, "fish", d.id), { pricePerKg: n }).then(() => toast("Price updated")).catch(() => toast("Could not save"));
     } else if (d.act === "avail") {
-      updateDoc(doc(db, "fish", d.id), { available: t.checked }).catch(() => toast("সেভ হয়নি"));
+      updateDoc(doc(db, "fish", d.id), { available: t.checked }).catch(() => toast("Could not save"));
     }
   }
 
