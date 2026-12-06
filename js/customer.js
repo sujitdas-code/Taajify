@@ -1,0 +1,664 @@
+// Customer app: login, browse + search, cart, checkout, order history, cancel, rating.
+import {
+  auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
+  collection, doc, getDoc, setDoc, addDoc, updateDoc, onSnapshot, query, where, writeBatch, serverTimestamp
+} from "./fb.js";
+import * as U from "./util.js";
+import { t, LANGS, getLang, setLang, gramsLabel, dateLabel, authErrorText } from "./i18n.js";
+
+const { esc, rs, toast } = U;
+const $app = document.getElementById("app");
+const $nav = document.getElementById("navwrap");
+
+const S = {
+  user: null, profile: null,
+  fish: [], settings: { ...U.DEFAULT_SETTINGS }, orders: [],
+  view: "login", authMode: "login", pendingSignup: null,
+  search: "", cat: "all",
+  cart: loadCart(),
+  checkout: { date: null, slot: null, pay: null, utr: "" },
+  sheet: null, authDraft: {}, addrDraft: null, returnTo: "home", lastOrder: null, placing: false,
+  unsubs: []
+};
+
+function loadCart() {
+  try { return JSON.parse(localStorage.getItem("taajify_cart") || "[]"); } catch (e) { return []; }
+}
+function saveCart() {
+  try { localStorage.setItem("taajify_cart", JSON.stringify(S.cart)); } catch (e) { /* storage unavailable */ }
+}
+const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a-pw") });
+const val = (id) => (document.getElementById(id)?.value ?? "");
+const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || String(a.nameBn).localeCompare(String(b.nameBn));
+const catOf = (f) => f.category || "fish";
+const catIcon = { fish: "🐟", chicken: "🍗", meat: "🥩", veg: "🥬" };
+
+// ---------------------------------------------------------------- auth + data
+onAuthStateChanged(auth, async (user) => {
+  S.unsubs.forEach((u) => u());
+  S.unsubs = [];
+  S.user = user;
+  S.profile = null;
+  if (!user) { S.view = "login"; render(); return; }
+  $app.innerHTML = `<div class="center">${t("loading")}</div>`;
+  await loadProfile(user);
+  subscribe(user);
+  go(S.profile.address ? "home" : "address");
+});
+
+async function loadProfile(user) {
+  const ref = doc(db, "users", user.uid);
+  let snap = null;
+  try { snap = await getDoc(ref); } catch (e) { console.error(e); }
+  if (snap && snap.exists()) {
+    S.profile = snap.data();
+  } else {
+    const p = S.pendingSignup || { name: "", phone: U.emailToPhone(user.email) };
+    S.pendingSignup = null;
+    S.profile = { name: p.name, phone: p.phone };
+    try { await setDoc(ref, { ...S.profile, createdAt: serverTimestamp() }); } catch (e) { console.error(e); }
+  }
+  if (!S.profile.phone) S.profile.phone = U.emailToPhone(user.email);
+}
+
+function subscribe(user) {
+  const onErr = (e) => console.error(e);
+  S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
+    S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
+    refresh();
+  }, onErr));
+  S.unsubs.push(onSnapshot(doc(db, "settings", "app"), (s) => {
+    S.settings = { ...U.DEFAULT_SETTINGS, ...(s.exists() ? s.data() : {}) };
+    refresh();
+  }, onErr));
+  S.unsubs.push(onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), (snap) => {
+    S.orders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    refresh();
+  }, onErr));
+}
+
+// ---------------------------------------------------------------- rendering
+function go(view) {
+  S.view = view;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function render() {
+  const v = S.view;
+  if (v === "login") $app.innerHTML = loginHtml();
+  else if (!S.user) return;
+  else if (v === "home") $app.innerHTML = homeHtml();
+  else if (v === "cart") $app.innerHTML = cartHtml();
+  else if (v === "orders") $app.innerHTML = ordersHtml();
+  else if (v === "profile") $app.innerHTML = profileHtml();
+  else if (v === "address") $app.innerHTML = addressHtml();
+  else if (v === "done") $app.innerHTML = doneHtml();
+  if (v === "home") updateHome();
+  renderNav();
+}
+
+// Called when Firestore data changes: avoid clobbering what the user is typing.
+function refresh() {
+  if (S.view === "home") { updateHome(); renderNav(); return; }
+  if (!["cart", "orders"].includes(S.view)) { renderNav(); return; }
+  const a = document.activeElement;
+  if (a && a.tagName === "INPUT" && $app.contains(a)) return;
+  render();
+}
+
+function renderNav() {
+  const hide = !S.user || S.view === "login" || (S.view === "address" && !S.profile?.address);
+  if (hide) { $nav.innerHTML = ""; return; }
+  const n = S.cart.length;
+  const items = [["home", "🏠", t("nav.home")], ["cart", "🛒", t("nav.cart")], ["orders", "📦", t("nav.orders")], ["profile", "👤", t("nav.profile")]];
+  $nav.innerHTML = `<div class="nav"><div class="in">${items.map(([v, i, l]) =>
+    `<button data-act="nav" data-v="${v}" class="${S.view === v ? "on" : ""}"><b>${i}</b>${l}${v === "cart" && n ? `<span class="cnt">${n}</span>` : ""}</button>`
+  ).join("")}</div></div>`;
+}
+
+// ---- login
+function langChips() {
+  return `<div class="chips" style="justify-content:center">${LANGS.map(([c, l]) =>
+    `<button type="button" class="chip ${getLang() === c ? "on" : ""}" data-act="lang" data-v="${c}">${l}</button>`).join("")}</div>`;
+}
+
+function loginHtml() {
+  const su = S.authMode === "signup";
+  const d = S.authDraft;
+  return `<div class="login">
+    <img class="logo" src="images/logo.png" alt="Taajify">
+    <div class="muted">${t("tagline")}</div>
+    <div class="mt-s">${langChips()}</div>
+    <div class="tabs2">
+      <button data-act="authmode" data-v="login" class="${su ? "" : "on"}">${t("login.login")}</button>
+      <button data-act="authmode" data-v="signup" class="${su ? "on" : ""}">${t("login.signup")}</button>
+    </div>
+    <form id="auth-form">
+      ${su ? `<label class="f">${t("login.name")}</label><input id="a-name" type="text" autocomplete="name" value="${esc(d.name || "")}" required>` : ""}
+      <label class="f">${t("login.phone")}</label>
+      <input id="a-phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" placeholder="${t("login.phoneHint")}" value="${esc(d.phone || "")}" required>
+      <label class="f">${t("login.pw")}</label>
+      <input id="a-pw" type="password" minlength="6" autocomplete="${su ? "new-password" : "current-password"}" value="${esc(d.pw || "")}" required>
+      <div id="auth-msg"></div>
+      <button class="btn block mt" type="submit">${su ? t("login.create") : t("login.login")}</button>
+    </form>
+  </div>`;
+}
+
+function setAuthMsg(m) {
+  const el = document.getElementById("auth-msg");
+  if (el) el.innerHTML = m ? `<div class="banner err">${esc(m)}</div>` : "";
+}
+
+async function doAuth() {
+  const su = S.authMode === "signup";
+  const phone = U.cleanPhone(val("a-phone"));
+  const pw = val("a-pw");
+  if (!U.validPhone(phone)) return setAuthMsg(t("err.phone"));
+  if (pw.length < 6) return setAuthMsg(t("err.pw"));
+  const btn = document.querySelector("#auth-form button[type=submit]");
+  btn.disabled = true;
+  setAuthMsg("");
+  try {
+    if (su) {
+      const name = val("a-name").trim();
+      if (!name) { btn.disabled = false; return setAuthMsg(t("err.name")); }
+      S.pendingSignup = { name, phone };
+      await createUserWithEmailAndPassword(auth, U.phoneToEmail(phone), pw);
+    } else {
+      await signInWithEmailAndPassword(auth, U.phoneToEmail(phone), pw);
+    }
+  } catch (e) {
+    S.pendingSignup = null;
+    btn.disabled = false;
+    setAuthMsg(authErrorText(e));
+  }
+}
+
+// ---- home
+function homeHtml() {
+  const first = (S.profile?.name || "").split(" ")[0];
+  return `<div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify">
+      <div class="hi">${t("hello")}${first ? `,<br><b>${esc(first)}</b>` : ""}</div></div>
+    ${S.settings.bookingOpen === false ? `<div class="banner err">${t("closed")}</div>` : ""}
+    <div class="searchwrap">
+      <input id="q" type="search" placeholder="${t("search.ph")}" autocomplete="off" value="${esc(S.search)}">
+      <div id="suggest" class="suggest hidden"></div>
+    </div>
+    <div id="cats" class="cats"></div>
+    <div id="grid" class="grid"></div>`;
+}
+
+function updateHome() {
+  const cats = [...new Set(S.fish.map(catOf))];
+  if (S.cat !== "all" && !cats.includes(S.cat)) S.cat = "all";
+  const catsEl = document.getElementById("cats");
+  if (catsEl) {
+    catsEl.innerHTML = cats.length < 2 ? "" :
+      [["all", t("all")], ...cats.map((c) => [c, t("cat." + c)])]
+        .map(([c, l]) => `<button class="chip ${S.cat === c ? "on" : ""}" data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
+  }
+  drawGrid();
+}
+
+function drawGrid() {
+  const el = document.getElementById("grid");
+  if (!el) return;
+  const list = S.fish.filter((f) => (S.cat === "all" || catOf(f) === S.cat) && U.matchesFish(f, S.search));
+  if (!S.fish.length) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("none")}</div>`; return; }
+  if (!list.length) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("nomatch")}</div>`; return; }
+  el.innerHTML = list.map(cardHtml).join("");
+}
+
+function cardHtml(f) {
+  const inCart = S.cart.find((c) => c.fishId === f.id);
+  const out = f.available === false;
+  const btn = out
+    ? `<button class="btn sm" disabled>${t("out")}</button>`
+    : `<button class="btn sm ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`;
+  return `<div class="card ${out ? "out" : ""}">
+    <div class="imgbox">${f.image ? `<img loading="lazy" src="${esc(f.image)}" alt="">` : catIcon[catOf(f)] || "🐟"}</div>
+    <div class="body">
+      <div class="nm">${esc(f.nameBn)}${f.nameEn ? ` <span>(${esc(f.nameEn)})</span>` : ""}</div>
+      ${f.sizeNote ? `<div class="note">${esc(f.sizeNote)}</div>` : ""}
+      <div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
+      ${btn}
+    </div></div>`;
+}
+
+function drawSuggest() {
+  const el = document.getElementById("suggest");
+  if (!el) return;
+  const matches = U.norm(S.search) ? S.fish.filter((f) => U.matchesFish(f, S.search)).slice(0, 6) : [];
+  if (!matches.length) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.innerHTML = matches.map((f) =>
+    `<button type="button" data-act="pick" data-id="${f.id}">${esc(f.nameBn)}<small>${esc(f.nameEn || "")}</small></button>`).join("");
+  el.classList.remove("hidden");
+}
+
+// ---- quantity sheet
+function openSheet(fishId) {
+  const f = S.fish.find((x) => x.id === fishId);
+  if (!f || f.available === false) return;
+  const cur = S.cart.find((c) => c.fishId === fishId);
+  S.sheet = { fishId, grams: cur ? cur.grams : 500, editing: !!cur };
+  drawSheet();
+}
+
+function drawSheet() {
+  let ov = document.getElementById("sheet");
+  if (!S.sheet) { if (ov) ov.remove(); return; }
+  const f = S.fish.find((x) => x.id === S.sheet.fishId);
+  if (!f) { S.sheet = null; if (ov) ov.remove(); return; }
+  if (!ov) { ov = document.createElement("div"); ov.id = "sheet"; ov.className = "overlay"; document.body.appendChild(ov); }
+  ov.innerHTML = `<div class="sheet">
+    <div class="hd">${f.image ? `<img src="${esc(f.image)}" alt="">` : ""}
+      <div><b>${esc(U.fishTitle(f))}</b><div class="muted small">${rs(f.pricePerKg)} ${t("perKg")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div></div>
+    <div class="muted small">${t("sheet.q")}</div>
+    <div class="chips mt-s">${U.QTY_OPTIONS.map((g) =>
+      `<button class="chip ${S.sheet.grams === g ? "on" : ""}" data-act="qty" data-g="${g}">${gramsLabel(g)}</button>`).join("")}</div>
+    <div class="row between mt"><span class="muted">${t("sheet.price")}</span><span class="big">${rs(U.lineAmount(f.pricePerKg, S.sheet.grams))}</span></div>
+    <div class="row mt">
+      <button class="btn ghost" data-act="sheet-close">${t("sheet.cancel")}</button>
+      <button class="btn green grow" data-act="sheet-ok">${S.sheet.editing ? t("sheet.update") : t("sheet.add")}</button>
+    </div></div>`;
+}
+
+function sheetOk() {
+  const { fishId, grams } = S.sheet;
+  const cur = S.cart.find((c) => c.fishId === fishId);
+  if (cur) cur.grams = grams; else S.cart.push({ fishId, grams });
+  saveCart();
+  S.sheet = null;
+  drawSheet();
+  renderNav();
+  if (S.view === "home") drawGrid(); else render();
+  toast(t("toast.added"));
+}
+
+// ---- cart + checkout
+function cartLines() {
+  return S.cart.map((c) => {
+    const f = S.fish.find((x) => x.id === c.fishId);
+    if (!f || f.available === false) return { missing: true, c, f };
+    return { f, grams: c.grams, amount: U.lineAmount(f.pricePerKg, c.grams) };
+  });
+}
+
+function cartHtml() {
+  if (!S.cart.length) {
+    return `<div class="center"><div style="font-size:48px">🛒</div><div>${t("cart.empty")}</div>
+      <button class="btn mt" data-act="nav" data-v="home">${t("cart.browse")}</button></div>`;
+  }
+  const all = cartLines();
+  const lines = all.filter((l) => !l.missing);
+  const tot = U.orderTotals(lines, Number(S.settings.deliveryCharge));
+  const ck = S.checkout;
+  const threshold = Number(S.settings.prepaidThreshold);
+  const prepaidRequired = tot.total > threshold;
+  const upiId = (S.settings.upiId || "").trim();
+
+  const dates = [1, 2, 3, 4, 5, 6, 7].map((i) => U.istDate(i));
+  const closed = new Set(S.settings.closedDates || []);
+  if (!ck.date || closed.has(ck.date) || !dates.includes(ck.date)) ck.date = dates.find((d) => !closed.has(d)) || null;
+  if (prepaidRequired) ck.pay = "upi_now"; else if (!ck.pay) ck.pay = "cod";
+
+  const a = S.profile?.address;
+  const payOpts = prepaidRequired ? ["upi_now"] : ["cod", "upi_delivery", "upi_now"];
+
+  const upiLink = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent("Taajify")}&am=${tot.total}&cu=INR&tn=${encodeURIComponent("Taajify order")}`;
+
+  return `<div class="topbar"><h2 style="margin:0">${t("cart.title")}</h2></div>
+  <div class="box">
+    ${all.map((l, i) => l.missing
+      ? `<div class="line"><div class="grow">${esc(l.f ? U.fishTitle(l.f) : t("cart.item"))} <span class="badge cancelled">${t("out")}</span></div>
+          <button class="btn sm ghost" data-act="cart-del" data-i="${i}">${t("cart.remove")}</button></div>`
+      : `<div class="line">
+          ${l.f.image ? `<img class="thumb" src="${esc(l.f.image)}" alt="">` : ""}
+          <div class="grow"><b>${esc(l.f.nameBn)}</b>${l.f.nameEn ? ` <span class="muted">(${esc(l.f.nameEn)})</span>` : ""}
+            <div class="muted small">${gramsLabel(l.grams)} × ${rs(l.f.pricePerKg)}${t("perKg")}</div>
+            <div class="row mt-s"><button class="btn sm light" data-act="add" data-id="${l.f.id}">${t("cart.change")}</button>
+              <button class="btn sm ghost" data-act="cart-del" data-i="${i}">${t("cart.remove")}</button></div></div>
+          <b>${rs(l.amount)}</b></div>`).join("")}
+  </div>
+
+  <div class="box"><h3>${t("cart.date")}</h3>
+    <div class="chips">${dates.map((d, i) =>
+      `<button class="chip ${ck.date === d ? "on" : ""} ${closed.has(d) ? "off" : ""}" data-act="date" data-v="${d}">${i === 0 ? t("cart.tomorrow") : ""}${dateLabel(d)}</button>`).join("")}</div>
+    <h3 class="mt">${t("cart.slot")}</h3>
+    <div class="chips">${U.SLOTS.map((s) => `<button class="chip ${ck.slot === s ? "on" : ""}" data-act="slot" data-v="${s}">${s}</button>`).join("")}</div>
+  </div>
+
+  <div class="box"><h3>${t("cart.address")}</h3>
+    ${a ? `<div><b>${esc(S.profile.name)}</b> · ${esc(S.profile.phone)}</div>
+        <div class="muted">${esc(a.room)}, ${esc(a.area)}${a.landmark ? " (" + esc(a.landmark) + ")" : ""}</div>` : `<div class="banner">${t("cart.noaddr")}</div>`}
+    <button class="btn sm ghost mt-s" data-act="edit-address" data-back="cart">${a ? t("cart.editAddr") : t("cart.setAddr")}</button>
+  </div>
+
+  <div class="box"><h3>${t("cart.payment")}</h3>
+    ${prepaidRequired ? `<div class="banner">${t("cart.prepaid", { amount: rs(threshold) })}</div>` : ""}
+    <div class="chips mt-s">${payOpts.map((p) =>
+      `<button class="chip ${ck.pay === p ? "on" : ""}" data-act="pay" data-v="${p}">${t("pay." + p)}</button>`).join("")}</div>
+    ${ck.pay === "upi_now" ? (upiId ? `
+      <div class="box" style="background:var(--green-soft);border:0">
+        <div>${t("cart.sendTo", { amount: "<b>" + rs(tot.total) + "</b>" })}</div>
+        <div class="row between mt-s"><code style="font-size:16px">${esc(upiId)}</code>
+          <button class="btn sm ghost" data-act="copy" data-v="${esc(upiId)}">${t("cart.copy")}</button></div>
+        <a class="btn block green mt-s" href="${esc(upiLink)}">${t("cart.openUpi")}</a>
+        <label class="f">${t("cart.utr")}</label>
+        <input id="utr" type="text" autocomplete="off" maxlength="24" value="${esc(ck.utr)}" placeholder="${t("cart.utrEx")}">
+      </div>` : `<div class="banner err">${t("cart.noUpi")}</div>`) : ""}
+  </div>
+
+  <div class="box">
+    <div class="line"><span>${t("cart.fish")}</span><span>${rs(tot.subtotal)}</span></div>
+    <div class="line"><span>${t("cart.delivery")}</span><span>${rs(tot.delivery)}</span></div>
+    <div class="line tot"><span>${t("cart.total")}</span><span>${rs(tot.total)}</span></div>
+    <div class="muted small mt-s">${t("cart.cutoff")}</div>
+    <button class="btn green block mt" data-act="place" ${S.placing ? "disabled" : ""}>${t("cart.place")} · ${rs(tot.total)}</button>
+  </div>`;
+}
+
+async function placeOrder() {
+  if (S.placing) return;
+  if (S.settings.bookingOpen === false) return toast(t("place.closed"));
+  const all = cartLines();
+  if (!all.length) return;
+  if (all.some((l) => l.missing)) return toast(t("place.missing"));
+  const a = S.profile?.address;
+  if (!a || !S.profile.name) return toast(t("place.addr"));
+  const ck = S.checkout;
+  if (!ck.date) return toast(t("place.date"));
+  if (!ck.slot) return toast(t("place.slot"));
+  if ((S.settings.closedDates || []).includes(ck.date)) return toast(t("place.dateClosed"));
+
+  const tot = U.orderTotals(all, Number(S.settings.deliveryCharge));
+  const prepaidRequired = tot.total > Number(S.settings.prepaidThreshold);
+  const pay = prepaidRequired ? "upi_now" : ck.pay;
+  let utr = "";
+  if (pay === "upi_now") {
+    if (!(S.settings.upiId || "").trim()) return toast(t("place.noUpi"));
+    utr = val("utr").trim() || ck.utr.trim();
+    if (!/^[A-Za-z0-9]{10,24}$/.test(utr)) return toast(t("place.utr"));
+  }
+
+  const order = {
+    uid: S.user.uid,
+    customerName: S.profile.name,
+    phone: S.profile.phone,
+    address: { type: a.type || "home", area: a.area, room: a.room, landmark: a.landmark || "", lat: a.lat ?? null, lng: a.lng ?? null },
+    items: all.map((l) => ({ fishId: l.f.id, nameBn: l.f.nameBn, nameEn: l.f.nameEn || "", grams: l.grams, pricePerKg: l.f.pricePerKg, amount: l.amount })),
+    subtotal: tot.subtotal,
+    deliveryCharge: tot.delivery,
+    total: tot.total,
+    deliveryDate: ck.date,
+    deliverySlot: ck.slot,
+    payment: { method: pay, status: pay === "upi_now" ? "submitted" : "pending", utr },
+    status: "placed",
+    createdAt: serverTimestamp()
+  };
+
+  S.placing = true;
+  render();
+  try {
+    const ref = await addDoc(collection(db, "orders"), order);
+    S.lastOrder = { id: ref.id, date: order.deliveryDate, slot: order.deliverySlot, total: order.total, pay };
+    S.cart = [];
+    saveCart();
+    S.checkout = { date: null, slot: null, pay: null, utr: "" };
+    S.placing = false;
+    go("done");
+  } catch (e) {
+    console.error(e);
+    S.placing = false;
+    render();
+    toast(e.code === "permission-denied" ? t("place.denied") : t("place.fail"));
+  }
+}
+
+function doneHtml() {
+  const o = S.lastOrder;
+  return `<div class="center"><div style="font-size:60px">✅</div>
+    <h2 style="color:var(--text);margin:6px 0">${t("done.title")}</h2>
+    ${o ? `<div>${t("done.no")} <b>#${U.shortId(o.id)}</b></div>
+      <div class="muted mt-s">${dateLabel(o.date)}, ${esc(o.slot)}</div>
+      <div class="muted">${t("done.total")} ${rs(o.total)}</div>
+      ${o.pay === "upi_now" ? `<div class="banner ok mt">${t("done.verify")}</div>` : ""}` : ""}
+    <button class="btn block mt" data-act="nav" data-v="orders">${t("done.orders")}</button>
+    <button class="btn block ghost mt-s" data-act="nav" data-v="home">${t("done.more")}</button></div>`;
+}
+
+// ---- orders
+const createdMs = (o) => o.createdAt?.toMillis?.() ?? Date.now();
+
+function payText(o) {
+  const p = o.payment || {};
+  if (o.status === "cancelled") {
+    if (p.method !== "upi_now") return "";
+    if (p.status === "refunded") return t("paytxt.refunded");
+    if (p.status === "void") return "";
+    return t("paytxt.refund");
+  }
+  if (p.status === "paid") return t("paytxt.paid");
+  if (p.method === "upi_now") return t("paytxt.verify", { utr: esc(p.utr || "") });
+  return `${p.method ? t("pay." + p.method) : ""} · ${t("paytxt.onDelivery")}`;
+}
+
+function orderCard(o) {
+  const cancelled = o.status === "cancelled";
+  const idx = U.STATUS_FLOW.indexOf(o.status);
+  const stepper = cancelled ? "" : `<div class="steps">${U.STATUS_FLOW.map((s, i) =>
+    `<div class="${i <= idx ? "done" : ""}"><i></i>${t("st." + s)}</div>`).join("")}</div>`;
+  const cancellable = U.canCancel(o);
+  const pt = payText(o);
+  const rateBlock = o.status === "delivered"
+    ? (o.rating
+      ? `<div class="mt-s">${t("rate.yours")}: <span style="color:#f0a500">${"★".repeat(o.rating)}${"☆".repeat(5 - o.rating)}</span></div>`
+      : `<div class="mt-s small muted">${t("rate.ask")}</div><div class="stars">${[1, 2, 3, 4, 5].map((n) =>
+        `<button data-act="star" data-id="${o.id}" data-n="${n}">★</button>`).join("")}</div>`)
+    : "";
+  return `<div class="box">
+    <div class="row between"><b>#${U.shortId(o.id)}</b><span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${t("st." + o.status)}</span></div>
+    <div class="muted small">${dateLabel(o.deliveryDate)} · ${esc(o.deliverySlot)}</div>
+    ${stepper}
+    <div class="mt-s">${(o.items || []).map((i) =>
+      `<div class="line"><span>${esc(U.fishTitle(i))} · ${gramsLabel(i.grams)}</span><span>${rs(i.amount)}</span></div>`).join("")}
+      <div class="line"><span class="muted">${t("cart.delivery")}</span><span>${rs(o.deliveryCharge)}</span></div>
+      <div class="line tot"><span>${t("cart.total")}</span><span>${rs(o.total)}</span></div></div>
+    ${pt ? `<div class="small mt-s">${pt}</div>` : ""}
+    ${rateBlock}
+    <div class="row wrap mt-s">
+      ${cancellable ? `<button class="btn sm danger" data-act="cancel" data-id="${o.id}">${t("orders.cancel")}</button>
+        <span class="small muted">${t("orders.until", { date: dateLabel(o.deliveryDate) })}</span>` : ""}
+      <button class="btn sm ghost" data-act="reorder" data-id="${o.id}">${t("orders.reorder")}</button>
+    </div></div>`;
+}
+
+function ordersHtml() {
+  const list = [...S.orders].sort((a, b) => createdMs(b) - createdMs(a));
+  return `<div class="topbar"><h2 style="margin:0">${t("orders.title")}</h2></div>
+    ${list.length ? list.map(orderCard).join("") : `<div class="center">${t("orders.none")}</div>`}`;
+}
+
+async function cancelOrder(id) {
+  const o = S.orders.find((x) => x.id === id);
+  if (!o || !U.canCancel(o)) return toast(t("orders.cantCancel"));
+  if (!confirm(t("orders.confirmCancel"))) return;
+  try {
+    const b = writeBatch(db);
+    b.update(doc(db, "orders", id), { status: "cancelled", cancelledAt: serverTimestamp() });
+    if (o.deliveryPartnerUid) b.update(doc(db, "deliveries", id), { status: "cancelled" });
+    await b.commit();
+    toast(t("orders.cancelled"));
+  } catch (e) {
+    console.error(e);
+    toast(t("orders.cancelFail"));
+  }
+}
+
+async function rateOrder(id, n) {
+  try {
+    await updateDoc(doc(db, "orders", id), { rating: n });
+    toast(t("rate.thanks"));
+  } catch (e) { console.error(e); toast(t("rate.fail")); }
+}
+
+function reorder(id) {
+  const o = S.orders.find((x) => x.id === id);
+  if (!o) return;
+  let added = 0;
+  for (const it of o.items || []) {
+    const f = S.fish.find((x) => x.id === it.fishId);
+    if (!f || f.available === false) continue;
+    const cur = S.cart.find((c) => c.fishId === it.fishId);
+    if (cur) cur.grams = it.grams; else S.cart.push({ fishId: it.fishId, grams: it.grams });
+    added++;
+  }
+  saveCart();
+  if (!added) return toast(t("reorder.none"));
+  go("cart");
+}
+
+// ---- profile + address
+function profileHtml() {
+  const a = S.profile?.address;
+  const wa = U.cleanPhone(S.settings.whatsapp || "");
+  return `<div class="topbar"><h2 style="margin:0">${t("profile.title")}</h2></div>
+    <div class="box"><b>${esc(S.profile?.name || "")}</b><div class="muted">${esc(S.profile?.phone || "")}</div></div>
+    <div class="box"><h3>${t("cart.address")}</h3>
+      ${a ? `<div>${esc(a.room)}, ${esc(a.area)}${a.landmark ? " (" + esc(a.landmark) + ")" : ""}</div>
+        ${a.lat != null ? `<a class="small" target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">${t("profile.map")}</a>` : ""}`
+        : `<div class="muted">${t("cart.noaddr")}</div>`}
+      <div><button class="btn sm ghost mt-s" data-act="edit-address" data-back="profile">${a ? t("cart.editAddr") : t("cart.setAddr")}</button></div>
+    </div>
+    <div class="box"><h3>${t("profile.language")}</h3>${langChips()}</div>
+    ${wa.length === 10 ? `<a class="btn block light mt" target="_blank" rel="noopener" href="https://wa.me/91${wa}">${t("profile.wa")}</a>` : ""}
+    <button class="btn block ghost mt" data-act="logout">${t("profile.logout")}</button>`;
+}
+
+function addressHtml() {
+  const a = S.addrDraft || (S.addrDraft = { ...(S.profile?.address || { type: "home", area: "", room: "", landmark: "", lat: null, lng: null }) });
+  const types = [["home", t("addr.home")], ["office", t("addr.office")], ["other", t("addr.other")]];
+  return `<div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify"></div>
+    <div class="box"><h3>${t("addr.title")}</h3>
+      ${S.profile?.name ? "" : `<label class="f">${t("addr.name")}</label><input id="ad-name" type="text" autocomplete="name">`}
+      <button class="btn block ghost mt-s" data-act="locate">${t("addr.locate")}</button>
+      <div id="loc-status" class="small muted mt-s">${a.lat != null ? locOk(a) : t("addr.locHint")}</div>
+      <label class="f">${t("addr.type")}</label>
+      <div class="chips">${types.map(([v, l]) => `<button class="chip ${a.type === v ? "on" : ""}" data-act="atype" data-v="${v}">${l}</button>`).join("")}</div>
+      <label class="f">${t("addr.room")}</label>
+      <input id="ad-room" type="text" value="${esc(a.room)}" placeholder="${t("addr.roomEx")}">
+      <label class="f">${t("addr.area")}</label>
+      <textarea id="ad-area">${esc(a.area)}</textarea>
+      <label class="f">${t("addr.landmark")}</label>
+      <input id="ad-landmark" type="text" value="${esc(a.landmark || "")}">
+      <button class="btn green block mt" data-act="save-address">${t("addr.save")}</button>
+      ${S.profile?.address ? `<button class="btn ghost block mt-s" data-act="nav" data-v="${S.returnTo}">${t("addr.back")}</button>` : ""}
+    </div>`;
+}
+const locOk = (a) => `${t("addr.locOk")} · <a target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">${t("profile.map")}</a>`;
+
+function locate() {
+  const st = document.getElementById("loc-status");
+  if (!navigator.geolocation) { st.textContent = t("addr.noGeo"); return; }
+  st.textContent = t("addr.locating");
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const lat = +pos.coords.latitude.toFixed(6), lng = +pos.coords.longitude.toFixed(6);
+    Object.assign(S.addrDraft, { lat, lng });
+    st.innerHTML = locOk(S.addrDraft) + " · " + t("addr.finding");
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=${lat}&lon=${lng}&accept-language=${getLang()}`);
+      const j = await r.json();
+      const ta = document.getElementById("ad-area");
+      if (j.display_name && ta && (!ta.value.trim() || S.addrDraft.auto)) {
+        ta.value = j.display_name;
+        S.addrDraft.auto = true;
+      }
+      st.innerHTML = locOk(S.addrDraft) + " · " + t("addr.check");
+    } catch (e) {
+      st.innerHTML = locOk(S.addrDraft) + " · " + t("addr.manual");
+    }
+  }, (err) => {
+    st.textContent = err.code === 1 ? t("addr.denied") : t("addr.locFail");
+  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+}
+
+async function saveAddress() {
+  const a = S.addrDraft;
+  a.room = val("ad-room").trim();
+  a.area = val("ad-area").trim();
+  a.landmark = val("ad-landmark").trim();
+  const name = S.profile?.name || val("ad-name").trim();
+  if (!name) return toast(t("addr.needName"));
+  if (!a.room) return toast(t("addr.needRoom"));
+  if (!a.area) return toast(t("addr.needArea"));
+  if (a.lat == null && !confirm(t("addr.noPin"))) return;
+  const clean = { type: a.type || "home", area: a.area, room: a.room, landmark: a.landmark, lat: a.lat ?? null, lng: a.lng ?? null };
+  try {
+    await setDoc(doc(db, "users", S.user.uid), { name, phone: S.profile.phone, address: clean }, { merge: true });
+    S.profile = { ...S.profile, name, address: clean };
+    S.addrDraft = null;
+    toast(t("addr.saved"));
+    const back = S.returnTo;
+    S.returnTo = "home";
+    go(back);
+  } catch (e) { console.error(e); toast(t("addr.saveFail")); }
+}
+
+// ---------------------------------------------------------------- events
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".searchwrap")) {
+    const sg = document.getElementById("suggest");
+    if (sg) sg.classList.add("hidden");
+  }
+  if (e.target.id === "sheet") { S.sheet = null; drawSheet(); return; }
+  const t = e.target.closest("[data-act]");
+  if (!t) return;
+  const d = t.dataset;
+  switch (d.act) {
+    case "nav": if (d.v === "address") S.addrDraft = null; go(d.v); break;
+    case "authmode": S.authDraft = readAuth(); S.authMode = d.v; render(); break;
+    case "lang": S.authDraft = readAuth(); setLang(d.v); render(); break;
+    case "cat": S.cat = d.v; updateHome(); break;
+    case "pick": {
+      const f = S.fish.find((x) => x.id === d.id);
+      S.search = f ? f.nameBn : "";
+      const q = document.getElementById("q"); if (q) q.value = S.search;
+      drawSuggest(); drawGrid(); break;
+    }
+    case "add": openSheet(d.id); break;
+    case "qty": S.sheet.grams = Number(d.g); drawSheet(); break;
+    case "sheet-close": S.sheet = null; drawSheet(); break;
+    case "sheet-ok": sheetOk(); break;
+    case "cart-del": S.cart.splice(Number(d.i), 1); saveCart(); render(); break;
+    case "date": S.checkout.date = d.v; render(); break;
+    case "slot": S.checkout.slot = d.v; render(); break;
+    case "pay": S.checkout.pay = d.v; render(); break;
+    case "copy": navigator.clipboard?.writeText(d.v).then(() => toast(t("copied"))); break;
+    case "place": placeOrder(); break;
+    case "cancel": cancelOrder(d.id); break;
+    case "star": rateOrder(d.id, Number(d.n)); break;
+    case "reorder": reorder(d.id); break;
+    case "edit-address": S.addrDraft = null; S.returnTo = d.back || "profile"; go("address"); break;
+    case "locate": locate(); break;
+    case "atype":
+      S.addrDraft.type = d.v;
+      document.querySelectorAll('[data-act="atype"]').forEach((b) => b.classList.toggle("on", b === t));
+      break;
+    case "save-address": saveAddress(); break;
+    case "logout": if (confirm(t("profile.confirmLogout"))) signOut(auth); break;
+  }
+});
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "q") { S.search = e.target.value; drawSuggest(); drawGrid(); }
+  else if (e.target.id === "utr") S.checkout.utr = e.target.value;
+  else if (e.target.id === "ad-area" && S.addrDraft) S.addrDraft.auto = false;
+});
+
+document.addEventListener("submit", (e) => {
+  if (e.target.id === "auth-form") { e.preventDefault(); doAuth(); }
+});
+
+U.registerSW();
