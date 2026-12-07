@@ -103,7 +103,7 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["item", "Item & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
+    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) =>
       `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
     $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, settings: settingsTab }[A.tab]();
@@ -235,7 +235,7 @@ function initAdmin() {
           <button class="btn ghost" data-act="fish-new">Add new</button></div>
         <div class="muted small mt-s">(Set a price for Magur and Bata and tick "Available". Add the other fish and all photos yourself.)</div></div>`;
     }
-    return `<div class="row between"><h3 style="margin:10px 0">Item & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
+    return `<div class="row between"><h3 style="margin:10px 0">Fish & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
       <div class="box">${A.fish.map((f) => `
         <div class="fishrow">
           ${U.fishImages(f)[0] ? `<img class="thumb" src="${esc(U.fishImages(f)[0])}" alt="">` : '<div class="thumb"></div>'}
