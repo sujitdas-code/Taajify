@@ -103,7 +103,7 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["Fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
+    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) =>
       `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
     $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, settings: settingsTab }[A.tab]();
