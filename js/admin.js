@@ -235,7 +235,7 @@ function initAdmin() {
           <button class="btn ghost" data-act="fish-new">Add new</button></div>
         <div class="muted small mt-s">(Set a price for Magur and Bata and tick "Available". Add the other fish and all photos yourself.)</div></div>`;
     }
-    return `<div class="row between"><h3 style="margin:10px 0">Fish & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
+    return `<div class="row between"><h3 style="margin:10px 0">Item & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
       <div class="box">${A.fish.map((f) => `
         <div class="fishrow">
           ${U.fishImages(f)[0] ? `<img class="thumb" src="${esc(U.fishImages(f)[0])}" alt="">` : '<div class="thumb"></div>'}
