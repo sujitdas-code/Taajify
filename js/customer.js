@@ -16,8 +16,8 @@ const S = {
   view: "login", authMode: "login", pendingSignup: null,
   search: "", cat: "all",
   cart: loadCart(),
-  checkout: { date: null, slot: null, pay: null, utr: "" },
-  sheet: null, authDraft: {}, addrDraft: null, returnTo: "home", lastOrder: null, placing: false,
+  checkout: { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "" },
+  sheet: null, cancelFor: null, rv: {}, authDraft: {}, addrDraft: null, returnTo: "home", lastOrder: null, placing: false,
   unsubs: []
 };
 
@@ -103,7 +103,7 @@ function refresh() {
   if (S.view === "home") { updateHome(); renderNav(); return; }
   if (!["cart", "orders"].includes(S.view)) { renderNav(); return; }
   const a = document.activeElement;
-  if (a && a.tagName === "INPUT" && $app.contains(a)) return;
+  if (a && ["INPUT", "TEXTAREA"].includes(a.tagName) && $app.contains(a)) return;
   render();
 }
 
@@ -211,6 +211,13 @@ function drawGrid() {
   el.innerHTML = list.map(cardHtml).join("");
 }
 
+function imgsHtml(f) {
+  const imgs = U.fishImages(f);
+  if (!imgs.length) return catIcon[catOf(f)] || "🐟";
+  if (imgs.length === 1) return `<img loading="lazy" src="${esc(imgs[0])}" alt="">`;
+  return `<div class="slider">${imgs.map((x) => `<img loading="lazy" src="${esc(x)}" alt="">`).join("")}</div><span class="imgcount">${imgs.length} 📷</span>`;
+}
+
 function cardHtml(f) {
   const inCart = S.cart.find((c) => c.fishId === f.id);
   const out = f.available === false;
@@ -218,7 +225,7 @@ function cardHtml(f) {
     ? `<button class="btn sm" disabled>${t("out")}</button>`
     : `<button class="btn sm ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`;
   return `<div class="card ${out ? "out" : ""}">
-    <div class="imgbox">${f.image ? `<img loading="lazy" src="${esc(f.image)}" alt="">` : catIcon[catOf(f)] || "🐟"}</div>
+    <div class="imgbox">${imgsHtml(f)}</div>
     <div class="body">
       <div class="nm">${esc(f.nameBn)}${f.nameEn ? ` <span>(${esc(f.nameEn)})</span>` : ""}</div>
       ${f.sizeNote ? `<div class="note">${esc(f.sizeNote)}</div>` : ""}
@@ -253,7 +260,7 @@ function drawSheet() {
   if (!f) { S.sheet = null; if (ov) ov.remove(); return; }
   if (!ov) { ov = document.createElement("div"); ov.id = "sheet"; ov.className = "overlay"; document.body.appendChild(ov); }
   ov.innerHTML = `<div class="sheet">
-    <div class="hd">${f.image ? `<img src="${esc(f.image)}" alt="">` : ""}
+    <div class="hd">${U.fishImages(f)[0] ? `<img src="${esc(U.fishImages(f)[0])}" alt="">` : ""}
       <div><b>${esc(U.fishTitle(f))}</b><div class="muted small">${rs(f.pricePerKg)} ${t("perKg")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div></div>
     <div class="muted small">${t("sheet.q")}</div>
     <div class="chips mt-s">${U.QTY_OPTIONS.map((g) =>
@@ -299,9 +306,13 @@ function cartHtml() {
   const prepaidRequired = tot.total > threshold;
   const upiId = (S.settings.upiId || "").trim();
 
-  const dates = [1, 2, 3, 4, 5, 6, 7].map((i) => U.istDate(i));
+  const base = U.firstBookingDate();
+  const maxDate = U.addDays(base, U.BOOKING_DAYS);
+  const dates = [0, 1, 2].map((i) => U.addDays(base, i));
   const closed = new Set(S.settings.closedDates || []);
-  if (!ck.date || closed.has(ck.date) || !dates.includes(ck.date)) ck.date = dates.find((d) => !closed.has(d)) || null;
+  if (!ck.date || closed.has(ck.date) || ck.date < base || ck.date > maxDate) ck.date = dates.find((d) => !closed.has(d)) || null;
+  const chipDates = dates.includes(ck.date) || !ck.date ? dates : [...dates, ck.date];
+  const dayPrefix = (d) => (d === U.istDate(0) ? t("cart.today") : d === U.istDate(1) ? t("cart.tomorrow") : "");
   if (prepaidRequired) ck.pay = "upi_now"; else if (!ck.pay) ck.pay = "cod";
 
   const a = S.profile?.address;
@@ -315,7 +326,7 @@ function cartHtml() {
       ? `<div class="line"><div class="grow">${esc(l.f ? U.fishTitle(l.f) : t("cart.item"))} <span class="badge cancelled">${t("out")}</span></div>
           <button class="btn sm ghost" data-act="cart-del" data-i="${i}">${t("cart.remove")}</button></div>`
       : `<div class="line">
-          ${l.f.image ? `<img class="thumb" src="${esc(l.f.image)}" alt="">` : ""}
+          ${U.fishImages(l.f)[0] ? `<img class="thumb" src="${esc(U.fishImages(l.f)[0])}" alt="">` : ""}
           <div class="grow"><b>${esc(l.f.nameBn)}</b>${l.f.nameEn ? ` <span class="muted">(${esc(l.f.nameEn)})</span>` : ""}
             <div class="muted small">${gramsLabel(l.grams)} × ${rs(l.f.pricePerKg)}${t("perKg")}</div>
             <div class="row mt-s"><button class="btn sm light" data-act="add" data-id="${l.f.id}">${t("cart.change")}</button>
@@ -324,10 +335,14 @@ function cartHtml() {
   </div>
 
   <div class="box"><h3>${t("cart.date")}</h3>
-    <div class="chips">${dates.map((d, i) =>
-      `<button class="chip ${ck.date === d ? "on" : ""} ${closed.has(d) ? "off" : ""}" data-act="date" data-v="${d}">${i === 0 ? t("cart.tomorrow") : ""}${dateLabel(d)}</button>`).join("")}</div>
+    <div class="chips">${chipDates.map((d) =>
+      `<button class="chip ${ck.date === d ? "on" : ""} ${closed.has(d) ? "off" : ""}" data-act="date" data-v="${d}">${dayPrefix(d)}${dateLabel(d)}</button>`).join("")}</div>
+    <label class="f">${t("cart.pickDate")}</label>
+    <input type="date" id="pick-date" min="${base}" max="${maxDate}" value="${ck.date || ""}">
     <h3 class="mt">${t("cart.slot")}</h3>
     <div class="chips">${U.SLOTS.map((s) => `<button class="chip ${ck.slot === s ? "on" : ""}" data-act="slot" data-v="${s}">${s}</button>`).join("")}</div>
+    <label class="f">${t("cart.pickTime")}</label>
+    <input type="time" id="pick-time" value="${esc(ck.customTime)}">
   </div>
 
   <div class="box"><h3>${t("cart.address")}</h3>
@@ -346,6 +361,7 @@ function cartHtml() {
         <div class="row between mt-s"><code style="font-size:16px">${esc(upiId)}</code>
           <button class="btn sm ghost" data-act="copy" data-v="${esc(upiId)}">${t("cart.copy")}</button></div>
         <a class="btn block green mt-s" href="${esc(upiLink)}">${t("cart.openUpi")}</a>
+        <label class="row mt-s"><input type="checkbox" id="paid-ok" ${ck.paidOk ? "checked" : ""}> <b>${t("cart.paidConfirm")}</b></label>
         <label class="f">${t("cart.utr")}</label>
         <input id="utr" type="text" autocomplete="off" maxlength="24" value="${esc(ck.utr)}" placeholder="${t("cart.utrEx")}">
       </div>` : `<div class="banner err">${t("cart.noUpi")}</div>`) : ""}
@@ -379,8 +395,9 @@ async function placeOrder() {
   let utr = "";
   if (pay === "upi_now") {
     if (!(S.settings.upiId || "").trim()) return toast(t("place.noUpi"));
-    utr = val("utr").trim() || ck.utr.trim();
-    if (!/^[A-Za-z0-9]{10,24}$/.test(utr)) return toast(t("place.utr"));
+    if (!ck.paidOk) return toast(t("place.paid"));
+    utr = (val("utr") || ck.utr).trim();
+    if (utr && !/^[A-Za-z0-9]{10,24}$/.test(utr)) return toast(t("place.utr"));
   }
 
   const order = {
@@ -406,7 +423,7 @@ async function placeOrder() {
     S.lastOrder = { id: ref.id, date: order.deliveryDate, slot: order.deliverySlot, total: order.total, pay };
     S.cart = [];
     saveCart();
-    S.checkout = { date: null, slot: null, pay: null, utr: "" };
+    S.checkout = { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "" };
     S.placing = false;
     go("done");
   } catch (e) {
@@ -445,6 +462,20 @@ function payText(o) {
   return `${p.method ? t("pay." + p.method) : ""} · ${t("paytxt.onDelivery")}`;
 }
 
+function rateForm(o) {
+  const v = S.rv[o.id] || (S.rv[o.id] = { r: 0, p: 0, rr: "", pr: "" });
+  const row = (k, n) => `<div class="stars">${[1, 2, 3, 4, 5].map((i) =>
+    `<button class="${i <= n ? "on" : ""}" data-act="rstar" data-id="${o.id}" data-k="${k}" data-n="${i}">★</button>`).join("")}</div>`;
+  const hasPartner = !!o.deliveryPartnerUid;
+  return `<div class="box" style="background:var(--green-soft);border:0">
+    <b>${t("rate.ask")}</b>
+    <div class="small mt-s">${t("rate.taajify")}</div>${row("r", v.r)}
+    <textarea data-rv="rr" data-id="${o.id}" maxlength="300" placeholder="${t("rate.remarks")}">${esc(v.rr)}</textarea>
+    ${hasPartner ? `<div class="small mt-s">${t("rate.partner")}</div>${row("p", v.p)}
+    <textarea data-rv="pr" data-id="${o.id}" maxlength="300" placeholder="${t("rate.remarks")}">${esc(v.pr)}</textarea>` : ""}
+    <button class="btn green block mt-s" data-act="rate-submit" data-id="${o.id}">${t("rate.submit")}</button></div>`;
+}
+
 function orderCard(o) {
   const cancelled = o.status === "cancelled";
   const idx = U.STATUS_FLOW.indexOf(o.status);
@@ -452,16 +483,17 @@ function orderCard(o) {
     `<div class="${i <= idx ? "done" : ""}"><i></i>${t("st." + s)}</div>`).join("")}</div>`;
   const cancellable = U.canCancel(o);
   const pt = payText(o);
-  const rateBlock = o.status === "delivered"
-    ? (o.rating
-      ? `<div class="mt-s">${t("rate.yours")}: <span style="color:#f0a500">${"★".repeat(o.rating)}${"☆".repeat(5 - o.rating)}</span></div>`
-      : `<div class="mt-s small muted">${t("rate.ask")}</div><div class="stars">${[1, 2, 3, 4, 5].map((n) =>
-        `<button data-act="star" data-id="${o.id}" data-n="${n}">★</button>`).join("")}</div>`)
-    : "";
+  const stars = (n) => `<span style="color:#f0a500;font-size:18px">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>`;
+  const rateBlock = o.status === "delivered" ? (o.rating ? `
+      <div class="mt-s"><div>${t("rate.yours")}: ${stars(o.rating)}</div>${o.ratingRemark ? `<div class="small muted">${esc(o.ratingRemark)}</div>` : ""}
+        ${o.partnerRating ? `<div class="mt-s">${t("rate.partner")}: ${stars(o.partnerRating)}</div>${o.partnerRemark ? `<div class="small muted">${esc(o.partnerRemark)}</div>` : ""}` : ""}</div>`
+    : rateForm(o)) : "";
+  const reasonLine = cancelled && o.cancelReason
+    ? `<div class="small mt-s">${t("orders.reason")}: <b>${t("reason." + o.cancelReason)}</b>${o.cancelNote ? " – " + esc(o.cancelNote) : ""}</div>` : "";
   return `<div class="box">
     <div class="row between"><b>#${U.shortId(o.id)}</b><span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${t("st." + o.status)}</span></div>
-    <div class="muted small">${dateLabel(o.deliveryDate)} · ${esc(o.deliverySlot)}</div>
-    ${stepper}
+    <div class="small mt-s"><b>📅 ${dateLabel(o.deliveryDate)}</b> · ${esc(o.deliverySlot)}</div>
+    ${stepper}${reasonLine}
     <div class="mt-s">${(o.items || []).map((i) =>
       `<div class="line"><span>${esc(U.fishTitle(i))} · ${gramsLabel(i.grams)}</span><span>${rs(i.amount)}</span></div>`).join("")}
       <div class="line"><span class="muted">${t("cart.delivery")}</span><span>${rs(o.deliveryCharge)}</span></div>
@@ -481,15 +513,43 @@ function ordersHtml() {
     ${list.length ? list.map(orderCard).join("") : `<div class="center">${t("orders.none")}</div>`}`;
 }
 
-async function cancelOrder(id) {
+function openCancel(id) {
   const o = S.orders.find((x) => x.id === id);
   if (!o || !U.canCancel(o)) return toast(t("orders.cantCancel"));
-  if (!confirm(t("orders.confirmCancel"))) return;
+  S.cancelFor = { id, reason: "", note: "" };
+  drawCancel();
+}
+
+function drawCancel() {
+  let ov = document.getElementById("cancelsheet");
+  if (!S.cancelFor) { if (ov) ov.remove(); return; }
+  if (!ov) { ov = document.createElement("div"); ov.id = "cancelsheet"; ov.className = "overlay"; document.body.appendChild(ov); }
+  const c = S.cancelFor;
+  ov.innerHTML = `<div class="sheet"><h3 style="margin:0 0 6px">${t("cancel.title")}</h3>
+    <div class="muted small">${t("cancel.why")}</div>
+    <div class="chips mt-s">${U.CANCEL_REASONS.map((r) =>
+      `<button class="chip ${c.reason === r ? "on" : ""}" data-act="creason" data-v="${r}">${t("reason." + r)}</button>`).join("")}</div>
+    <label class="f">${t("cancel.note")}</label>
+    <textarea id="cancel-note" maxlength="200">${esc(c.note)}</textarea>
+    <div class="row mt"><button class="btn ghost" data-act="cancel-close">${t("cancel.back")}</button>
+      <button class="btn danger grow ${c.reason ? "" : "disabled"}" data-act="cancel-ok">${t("cancel.confirm")}</button></div></div>`;
+}
+
+async function cancelOrder() {
+  const c = S.cancelFor;
+  if (!c || !c.reason) return;
+  const o = S.orders.find((x) => x.id === c.id);
+  if (!o || !U.canCancel(o)) { S.cancelFor = null; drawCancel(); return toast(t("orders.cantCancel")); }
+  const patch = { status: "cancelled", cancelledAt: serverTimestamp(), cancelReason: c.reason };
+  const note = (val("cancel-note") || c.note).trim().slice(0, 200);
+  if (note) patch.cancelNote = note;
   try {
     const b = writeBatch(db);
-    b.update(doc(db, "orders", id), { status: "cancelled", cancelledAt: serverTimestamp() });
-    if (o.deliveryPartnerUid) b.update(doc(db, "deliveries", id), { status: "cancelled" });
+    b.update(doc(db, "orders", c.id), patch);
+    if (o.deliveryPartnerUid) b.update(doc(db, "deliveries", c.id), { status: "cancelled" });
     await b.commit();
+    S.cancelFor = null;
+    drawCancel();
     toast(t("orders.cancelled"));
   } catch (e) {
     console.error(e);
@@ -497,9 +557,18 @@ async function cancelOrder(id) {
   }
 }
 
-async function rateOrder(id, n) {
+async function submitRating(id) {
+  const o = S.orders.find((x) => x.id === id);
+  const v = S.rv[id];
+  if (!o || !v || !v.r || (o.deliveryPartnerUid && !v.p)) return toast(t("rate.pick"));
+  const patch = { rating: v.r };
+  if (v.rr.trim()) patch.ratingRemark = v.rr.trim().slice(0, 300);
+  if (o.deliveryPartnerUid) {
+    patch.partnerRating = v.p;
+    if (v.pr.trim()) patch.partnerRemark = v.pr.trim().slice(0, 300);
+  }
   try {
-    await updateDoc(doc(db, "orders", id), { rating: n });
+    await updateDoc(doc(db, "orders", id), patch);
     toast(t("rate.thanks"));
   } catch (e) { console.error(e); toast(t("rate.fail")); }
 }
@@ -613,6 +682,7 @@ document.addEventListener("click", (e) => {
     if (sg) sg.classList.add("hidden");
   }
   if (e.target.id === "sheet") { S.sheet = null; drawSheet(); return; }
+  if (e.target.id === "cancelsheet") { S.cancelFor = null; drawCancel(); return; }
   const t = e.target.closest("[data-act]");
   if (!t) return;
   const d = t.dataset;
@@ -633,12 +703,16 @@ document.addEventListener("click", (e) => {
     case "sheet-ok": sheetOk(); break;
     case "cart-del": S.cart.splice(Number(d.i), 1); saveCart(); render(); break;
     case "date": S.checkout.date = d.v; render(); break;
-    case "slot": S.checkout.slot = d.v; render(); break;
+    case "slot": S.checkout.slot = d.v; S.checkout.customTime = ""; render(); break;
     case "pay": S.checkout.pay = d.v; render(); break;
     case "copy": navigator.clipboard?.writeText(d.v).then(() => toast(t("copied"))); break;
     case "place": placeOrder(); break;
-    case "cancel": cancelOrder(d.id); break;
-    case "star": rateOrder(d.id, Number(d.n)); break;
+    case "cancel": openCancel(d.id); break;
+    case "creason": S.cancelFor.note = val("cancel-note"); S.cancelFor.reason = d.v; drawCancel(); break;
+    case "cancel-close": S.cancelFor = null; drawCancel(); break;
+    case "cancel-ok": cancelOrder(); break;
+    case "rstar": { const v = S.rv[d.id]; if (v) { v[d.k] = Number(d.n); render(); } break; }
+    case "rate-submit": submitRating(d.id); break;
     case "reorder": reorder(d.id); break;
     case "edit-address": S.addrDraft = null; S.returnTo = d.back || "profile"; go("address"); break;
     case "locate": locate(); break;
@@ -654,7 +728,21 @@ document.addEventListener("click", (e) => {
 document.addEventListener("input", (e) => {
   if (e.target.id === "q") { S.search = e.target.value; drawSuggest(); drawGrid(); }
   else if (e.target.id === "utr") S.checkout.utr = e.target.value;
+  else if (e.target.dataset && e.target.dataset.rv && S.rv[e.target.dataset.id]) S.rv[e.target.dataset.id][e.target.dataset.rv] = e.target.value;
+  else if (e.target.id === "cancel-note" && S.cancelFor) S.cancelFor.note = e.target.value;
   else if (e.target.id === "ad-area" && S.addrDraft) S.addrDraft.auto = false;
+});
+
+document.addEventListener("change", (e) => {
+  const id = e.target.id;
+  if (id === "pick-date") {
+    const v = e.target.value;
+    if ((S.settings.closedDates || []).includes(v)) { toast(t("place.dateClosed")); return render(); }
+    S.checkout.date = v || null; render();
+  } else if (id === "pick-time") {
+    S.checkout.customTime = e.target.value;
+    S.checkout.slot = e.target.value ? U.fmtTime(e.target.value) : null; render();
+  } else if (id === "paid-ok") S.checkout.paidOk = e.target.checked;
 });
 
 document.addEventListener("submit", (e) => {

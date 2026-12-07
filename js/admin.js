@@ -13,6 +13,8 @@ const { esc, rs, toast } = U;
 const STATUS = { placed: "Order placed", at_market: "At the market", out_for_delivery: "Out for delivery", delivered: "Delivered", cancelled: "Cancelled" };
 const PAY_METHOD = { cod: "Cash on delivery", upi_delivery: "UPI on delivery", upi_now: "UPI in advance" };
 const CATEGORIES = { fish: "Fish", chicken: "Chicken", meat: "Meat", veg: "Vegetables" };
+const CANCEL_REASON_EN = U.CANCEL_REASON_EN;
+const stars = (n) => `<span style="color:#f0a500">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>`;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 function dateLabel(ds) {
@@ -37,14 +39,15 @@ const DEFAULT_FISH = [
 ];
 
 const createdMs = (o) => o.createdAt?.toMillis?.() ?? 0;
-const timeLabel = (ms) => ms ? new Date(ms).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }) : "";
+const timeLabel = (ms) => ms ? new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }) : "";
 const defaultDate = () => (U.istHour() < 12 ? U.istDate(0) : U.istDate(1));
 
 function initAdmin() {
   const A = {
     tab: "orders", date: defaultDate(),
     orders: [], fish: [], settings: { ...U.DEFAULT_SETTINGS }, partners: [], cancelled: [],
-    dirty: false, orderUnsub: null, unsubs: []
+    dirty: false, orderUnsub: null, unsubs: [],
+    future: [], futureFrom: U.addDays(U.istDate(1), 1), futureUnsub: null, formImgs: []
   };
 
   root.className = "app wide";
@@ -83,6 +86,13 @@ function initAdmin() {
     }, err);
   }
   subOrders();
+  function subFuture() {
+    if (A.futureUnsub) A.futureUnsub();
+    A.futureUnsub = onSnapshot(query(collection(db, "orders"), where("deliveryDate", ">=", A.futureFrom)), (s) => {
+      A.future = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+      softRender();
+    }, err);
+  }
 
   // ------------------------------------------------------------ rendering
   function refundList() {
@@ -93,10 +103,10 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "Orders"], ["fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
+    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) =>
       `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
-    $content.innerHTML = { orders: ordersTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, settings: settingsTab }[A.tab]();
+    $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, settings: settingsTab }[A.tab]();
   }
   // Data snapshots must never swap the DOM while the user is typing or in the middle of a tap.
   let pointerDown = false;
@@ -120,7 +130,7 @@ function initAdmin() {
     const p = o.payment || {};
     const m = PAY_METHOD[p.method] || p.method || "";
     if (p.status === "paid") return `${m} · <span class="badge delivered">Payment received</span>`;
-    if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${esc(p.utr)}</b>`;
+    if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>`;
     return `${m} · ${o.codCollected ? '<span class="badge">Cash collected by partner</span>' : '<span class="badge warn">Cash pending</span>'}`;
   }
 
@@ -133,8 +143,10 @@ function initAdmin() {
     const paid = o.payment?.status === "paid";
     return `<div class="ocard ${cancelled ? "cancelled" : ""}">
       <div class="hd"><div><b>#${U.shortId(o.id)}</b> · <b>${esc(o.customerName)}</b>
-        <span class="muted small">· ${esc(o.deliverySlot)} · ordered ${timeLabel(createdMs(o))}</span></div>
+        </div>
         <span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${STATUS[o.status] || o.status}</span></div>
+      <div class="small mt-s"><b>📅 For ${dateLabel(o.deliveryDate)}</b> · ${esc(o.deliverySlot)} <span class="muted">· ordered ${timeLabel(createdMs(o))}</span></div>
+      ${cancelled && o.cancelReason ? `<div class="small mt-s" style="color:var(--danger)">Reason - ${esc(CANCEL_REASON_EN[o.cancelReason] || o.cancelReason)}${o.cancelNote ? ": " + esc(o.cancelNote) : ""}</div>` : ""}
       <div class="row wrap mt-s small">
         <a href="tel:${phone}">📞 ${esc(o.phone)}</a>
         <a target="_blank" rel="noopener" href="https://wa.me/91${phone}">WhatsApp</a>
@@ -146,7 +158,8 @@ function initAdmin() {
         <div class="line"><span class="muted">Delivery</span><span>${rs(o.deliveryCharge)}</span></div>
         <div class="line tot"><span>Total</span><span>${rs(o.total)}</span></div></div>
       <div class="small mt-s">${payLine(o)}</div>
-      ${o.rating ? `<div class="small mt-s">Rating: <span style="color:#f0a500">${"★".repeat(o.rating)}</span></div>` : ""}
+      ${o.rating ? `<div class="small mt-s">Taajify: ${stars(o.rating)}${o.ratingRemark ? " – " + esc(o.ratingRemark) : ""}</div>` : ""}
+      ${o.partnerRating ? `<div class="small mt-s">Delivery partner: ${stars(o.partnerRating)}${o.partnerRemark ? " – " + esc(o.partnerRemark) : ""}</div>` : ""}
       ${cancelled ? "" : `<div class="ctl">
         <select data-act="status" data-id="${o.id}">${Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <select data-act="assign" data-id="${o.id}">
@@ -197,6 +210,22 @@ function initAdmin() {
       ${list.map(orderCard).join("")}`;
   }
 
+  // ------------------------------------------------------------ future bookings tab
+  function futureTab() {
+    const list = [...A.future].sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || createdMs(a) - createdMs(b));
+    const byDate = new Map();
+    list.forEach((o) => { if (!byDate.has(o.deliveryDate)) byDate.set(o.deliveryDate, []); byDate.get(o.deliveryDate).push(o); });
+    return `<div class="box row wrap">
+        <b>From</b><input type="date" id="fdate" value="${A.futureFrom}" min="${U.istDate(1)}" style="width:auto">
+        <button class="btn sm light" data-act="future-reset">Day after tomorrow</button>
+        <span class="grow"></span><span class="muted small">${list.filter((o) => o.status !== "cancelled").length} active orders</span></div>
+      ${byDate.size ? [...byDate.entries()].map(([d, os]) => {
+        const act = os.filter((o) => o.status !== "cancelled");
+        const kg = act.reduce((s, o) => s + (o.items || []).reduce((a, i) => a + i.grams, 0), 0);
+        return `<h3 style="margin:16px 0 0">📅 ${dateLabel(d)} <span class="muted small">· ${act.length} orders · ${gramsLabel(kg)} · ${rs(act.reduce((s, o) => s + o.total, 0))}</span></h3>${os.map(orderCard).join("")}`;
+      }).join("") : '<div class="box center">No bookings from this date onward.</div>'}`;
+  }
+
   // ------------------------------------------------------------ fish tab
   function fishTab() {
     if (!A.fish.length) {
@@ -209,9 +238,9 @@ function initAdmin() {
     return `<div class="row between"><h3 style="margin:10px 0">Fish & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
       <div class="box">${A.fish.map((f) => `
         <div class="fishrow">
-          ${f.image ? `<img class="thumb" src="${esc(f.image)}" alt="">` : '<div class="thumb"></div>'}
+          ${U.fishImages(f)[0] ? `<img class="thumb" src="${esc(U.fishImages(f)[0])}" alt="">` : '<div class="thumb"></div>'}
           <div class="grow"><b>${esc(f.nameBn)}</b> <span class="muted">${esc(f.nameEn || "")}</span>
-            <div class="muted small">${esc(CATEGORIES[f.category || "fish"] || "")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div>
+            <div class="muted small">${esc(CATEGORIES[f.category || "fish"] || "")} · ${U.fishImages(f).length} photo(s)${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div>
           <div class="row"><span>₹</span><input class="price" type="number" inputmode="decimal" min="1" step="1" value="${f.pricePerKg}" data-act="price" data-id="${f.id}"><span class="muted small">/kg</span></div>
           <label class="row small"><input type="checkbox" data-act="avail" data-id="${f.id}" ${f.available === false ? "" : "checked"}> Available</label>
           <button class="btn sm ghost" data-act="fish-edit" data-id="${f.id}">Edit</button>
@@ -222,6 +251,8 @@ function initAdmin() {
 
   function openFishForm(id) {
     const f = id ? A.fish.find((x) => x.id === id) : null;
+    A.formImgs = [...U.fishImages(f || {})].slice(0, U.MAX_PHOTOS);
+    while (A.formImgs.length < U.MAX_PHOTOS) A.formImgs.push("");
     const ov = document.createElement("div");
     ov.className = "overlay";
     ov.id = "fishform";
@@ -235,23 +266,24 @@ function initAdmin() {
       <label class="f">Size note (optional, e.g. ~1.2 kg+)</label><input id="f-note" type="text" value="${esc(f?.sizeNote || "")}">
       <label class="f">Other search names (optional, comma separated)</label><input id="f-alias" type="text" value="${esc((f?.aliases || []).join(", "))}">
       <label class="f">Display order (smaller first)</label><input id="f-order" type="number" value="${f?.order ?? (A.fish.length + 1)}">
-      <label class="f">Photo</label>
-      ${f?.image ? `<img id="f-prev" class="thumb" style="width:90px;height:90px" src="${esc(f.image)}" alt="">` : '<img id="f-prev" class="thumb hidden" style="width:90px;height:90px" alt="">'}
-      <input id="f-file" type="file" accept="image/*" class="mt-s">
-      <label class="f">Or photo link</label><input id="f-url" type="text" placeholder="https://… or images/rui.jpg" value="${f?.image && !f.image.startsWith("data:") ? esc(f.image) : ""}">
+      <label class="f">Photos (up to 3, the first one is the main photo)</label>
+      <div>${[0, 1, 2].map((n) => `<div class="photoslot">
+        <img id="pv-${n}" class="thumb ${A.formImgs[n] ? "" : "hidden"}" style="width:90px;height:90px" src="${esc(A.formImgs[n] || "")}" alt="">
+        <div><input id="pf-${n}" type="file" accept="image/*" style="width:96px;font-size:11px">
+        <button type="button" class="btn sm ghost" data-act="photo-clear" data-n="${n}">Remove</button></div></div>`).join("")}</div>
       <div class="row mt"><button class="btn ghost" data-act="fish-cancel">Cancel</button><button class="btn green grow" data-act="fish-save" data-id="${f ? f.id : ""}">Save</button></div>
     </div>`;
     document.body.appendChild(ov);
-    ov.querySelector("#f-file").addEventListener("change", async (e) => {
+    [0, 1, 2].forEach((n) => ov.querySelector("#pf-" + n).addEventListener("change", async (e) => {
       const file = e.target.files[0];
       if (!file) return;
       try {
         const url = await U.resizeImage(file);
-        const p = ov.querySelector("#f-prev");
+        A.formImgs[n] = url;
+        const p = ov.querySelector("#pv-" + n);
         p.src = url; p.classList.remove("hidden");
-        p.dataset.data = url;
       } catch (x) { toast("Could not read the image"); }
-    });
+    }));
   }
 
   async function saveFish(id) {
@@ -260,16 +292,13 @@ function initAdmin() {
     const price = Number(g("#f-price").value);
     if (!nameBn) return toast("Enter the Bengali name");
     if (!(price > 0)) return toast("Enter a valid price");
-    const prev = g("#f-prev");
-    const urlText = g("#f-url").value.trim();
-    const existing = id ? A.fish.find((x) => x.id === id) : null;
-    const image = prev.dataset.data || urlText || (existing?.image && existing.image.startsWith("data:") && !urlText ? existing.image : "") || "";
-    if (image.length > 700000) return toast("Image is too large, use a smaller one");
+    const images = A.formImgs.filter(Boolean);
+    if (images.join("").length > 900000) return toast("Images are too large, use smaller ones");
     const data = {
       nameBn, nameEn: g("#f-en").value.trim(), pricePerKg: price, category: g("#f-cat").value,
       sizeNote: g("#f-note").value.trim(),
       aliases: g("#f-alias").value.split(",").map((s) => s.trim()).filter(Boolean),
-      order: Number(g("#f-order").value) || 999, image
+      order: Number(g("#f-order").value) || 999, images, image: images[0] || ""
     };
     if (!id) data.available = true;
     try {
@@ -282,7 +311,7 @@ function initAdmin() {
 
   async function seedFish() {
     const b = writeBatch(db);
-    DEFAULT_FISH.forEach((f, i) => b.set(doc(collection(db, "fish")), { ...f, category: "fish", aliases: [], image: "", order: i + 1 }));
+    DEFAULT_FISH.forEach((f, i) => b.set(doc(collection(db, "fish")), { ...f, category: "fish", aliases: [], image: "", images: [], order: i + 1 }));
     await b.commit();
     toast("5 fish added");
   }
@@ -475,7 +504,7 @@ function initAdmin() {
     if (!t || t.tagName === "SELECT" || t.tagName === "INPUT") return;
     const d = t.dataset;
     switch (d.act) {
-      case "tab": A.tab = d.v; render(); break;
+      case "tab": A.tab = d.v; if (d.v === "future") subFuture(); render(); break;
       case "shift": setDate(shiftDate(Number(d.n))); break;
       case "today": setDate(U.istDate(Number(d.n))); break;
       case "toggle-date": {
@@ -490,6 +519,13 @@ function initAdmin() {
       case "fish-seed": seedFish(); break;
       case "fish-new": openFishForm(null); break;
       case "fish-edit": openFishForm(d.id); break;
+      case "photo-clear": {
+        A.formImgs[Number(d.n)] = "";
+        const p = document.getElementById("pv-" + d.n); if (p) { p.src = ""; p.classList.add("hidden"); }
+        const fi = document.getElementById("pf-" + d.n); if (fi) fi.value = "";
+        break;
+      }
+      case "future-reset": A.futureFrom = U.addDays(U.istDate(1), 1); subFuture(); render(); break;
       case "fish-cancel": document.getElementById("fishform")?.remove(); break;
       case "fish-save": saveFish(d.id || null); break;
       case "fish-del": {
@@ -522,6 +558,7 @@ function initAdmin() {
   function onChange(e) {
     const t = e.target;
     if (t.id === "date" && t.value) { setDate(t.value); return; }
+    if (t.id === "fdate" && t.value) { A.futureFrom = t.value; subFuture(); render(); return; }
     const d = t.dataset || {};
     if (d.act === "status") setStatus(d.id, t.value);
     else if (d.act === "assign") assign(d.id, t.value);
@@ -547,6 +584,7 @@ function initAdmin() {
   return () => {
     A.unsubs.forEach((u) => u());
     if (A.orderUnsub) A.orderUnsub();
+    if (A.futureUnsub) A.futureUnsub();
     document.removeEventListener("click", onClick);
     document.removeEventListener("change", onChange);
     document.removeEventListener("submit", onSubmit);

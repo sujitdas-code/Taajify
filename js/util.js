@@ -9,7 +9,11 @@ export const STATUS = {
 };
 export const STATUS_FLOW = ["placed", "at_market", "out_for_delivery", "delivered"];
 export const QTY_OPTIONS = [250, 500, 1000, 1500, 2000, 5000, 10000];
-export const SLOTS = ["7:00 – 8:00 AM", "8:00 – 9:00 AM", "9:00 – 10:00 AM"];
+export const SLOTS = ["7:00 – 8:00 AM", "8:00 – 9:00 AM", "9:00 – 10:00 AM", "10:00 – 11:00 AM"];
+export const CANCEL_REASONS = ["mistake", "mind", "wrong", "other"];
+export const CANCEL_REASON_EN = { mistake: "Ordered by mistake", mind: "Changed my mind", wrong: "Wrong date or slot", other: "Other" };
+export const MAX_PHOTOS = 3;
+export const BOOKING_DAYS = 90;
 export const CATEGORIES = { fish: "মাছ", chicken: "মুরগি", meat: "মাংস", veg: "সবজি" };
 export const PAY_METHOD = {
   cod: "ডেলিভারির সময় ক্যাশ",
@@ -69,6 +73,17 @@ const IST_MS = 5.5 * 3600 * 1000;
 export function istDate(offsetDays = 0, now = Date.now()) {
   return new Date(now + IST_MS + offsetDays * 864e5).toISOString().slice(0, 10);
 }
+export function addDays(ds, n) {
+  const [y, m, d] = ds.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+// Customers can book for a delivery date until 04:00 IST on that date, so before 04:00 "today" is still bookable.
+export const firstBookingDate = (now = Date.now()) => (istHour(now) < 4 ? istDate(0, now) : istDate(1, now));
+export function fmtTime(hhmm) {
+  const [h, m] = String(hhmm).split(":").map(Number);
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+export const fishImages = (f) => (Array.isArray(f.images) && f.images.length ? f.images : f.image ? [f.image] : []);
 export const istHour = (now = Date.now()) => new Date(now + IST_MS).getUTCHours();
 
 // Customers can cancel until 04:00 IST on the delivery date (04:00 IST == 22:30 UTC the day before).
