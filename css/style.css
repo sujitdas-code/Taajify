@@ -177,3 +177,16 @@ table.t td.num, table.t th.num { text-align: right; }
 
 /* logo images have a white background: blend it into the page colour */
 img.wm, img.logo { mix-blend-mode: multiply; }
+
+/* category label, product page, loading spinner */
+.catlabel { margin-top: 12px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.cats { padding-top: 6px; }
+.pimg { position: relative; margin-top: 10px; border-radius: var(--radius); overflow: hidden; background: #f0f5f3; max-height: 240px; aspect-ratio: 4 / 3; max-width: 420px; margin-left: auto; margin-right: auto; }
+.pimg .slider { display: flex; height: 100%; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.pimg .slider::-webkit-scrollbar { display: none; }
+.pimg .slider img { flex: 0 0 100%; width: 100%; height: 100%; object-fit: cover; scroll-snap-align: center; }
+.pimg .ph { height: 100%; display: flex; align-items: center; justify-content: center; font-size: 64px; }
+.pimg .imgcount { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; padding: 1px 7px; border-radius: 999px; }
+.card .imgbox, .card .nm { cursor: pointer; }
+.spin { width: 28px; height: 28px; margin: 0 auto; border: 3px solid var(--line); border-top-color: var(--teal); border-radius: 50%; animation: sp .8s linear infinite; }
+@keyframes sp { to { transform: rotate(360deg); } }
