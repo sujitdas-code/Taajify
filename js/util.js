@@ -14,7 +14,8 @@ export const CANCEL_REASONS = ["mistake", "mind", "wrong", "other"];
 export const CANCEL_REASON_EN = { mistake: "Ordered by mistake", mind: "Changed my mind", wrong: "Wrong date or slot", other: "Other" };
 export const MAX_PHOTOS = 3;
 export const BOOKING_DAYS = 90;
-export const CATEGORIES = { fish: "মাছ", chicken: "মুরগি", meat: "মাংস", veg: "সবজি" };
+export const CATEGORIES = { fish: "মাছ", chicken: "মুরগি", meat: "মাটন", veg: "সবজি" };
+export const CAT_ORDER = ["fish", "chicken", "meat", "veg"]; // "meat" is shown as Mutton
 export const PAY_METHOD = {
   cod: "ডেলিভারির সময় ক্যাশ",
   upi_delivery: "ডেলিভারির পর UPI",
@@ -27,8 +28,26 @@ export const DEFAULT_SETTINGS = {
   upiId: "",
   whatsapp: "",
   bookingOpen: true,
-  closedDates: []
+  closedDates: [],
+  // Delivery area: a circle around the centre point (approx. Barasat police station; admin can change it in Settings).
+  deliveryRadiusKm: 7,
+  centerLat: 22.7226,
+  centerLng: 88.4812
 };
+
+// Straight-line distance in km between two lat/lng points (haversine).
+export function distKm(lat1, lng1, lat2, lng2) {
+  const r = (x) => (x * Math.PI) / 180;
+  const a = Math.sin(r(lat2 - lat1) / 2) ** 2 + Math.cos(r(lat1)) * Math.cos(r(lat2)) * Math.sin(r(lng2 - lng1) / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+// null when the point is unknown; true/false otherwise.
+export function inDeliveryArea(lat, lng, s) {
+  if (lat == null || lng == null) return null;
+  const r = Number(s.deliveryRadiusKm);
+  if (!(r > 0)) return true; // radius 0 / empty = no limit
+  return distKm(lat, lng, Number(s.centerLat), Number(s.centerLng)) <= r;
+}
 
 export function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => (

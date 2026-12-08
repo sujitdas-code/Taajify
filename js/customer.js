@@ -12,11 +12,12 @@ const $nav = document.getElementById("navwrap");
 
 const S = {
   user: null, profile: null,
+  fishLoaded: false, productId: null, homeY: 0,
   fish: [], settings: { ...U.DEFAULT_SETTINGS }, orders: [],
   view: "login", authMode: "login", pendingSignup: null,
   search: "", cat: "all",
   cart: loadCart(),
-  checkout: { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "" },
+  checkout: { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "", remarks: "" },
   sheet: null, cancelFor: null, rv: {}, authDraft: {}, addrDraft: null, returnTo: "home", lastOrder: null, placing: false,
   unsubs: []
 };
@@ -31,12 +32,13 @@ const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a
 const val = (id) => (document.getElementById(id)?.value ?? "");
 const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || String(a.nameBn).localeCompare(String(b.nameBn));
 const catOf = (f) => f.category || "fish";
-const catIcon = { fish: "🐟", chicken: "🍗", meat: "🥩", veg: "🥬" };
+const catIcon = { fish: "🐟", chicken: "🍗", meat: "🐐", veg: "🥬" };
 
 // ---------------------------------------------------------------- auth + data
 onAuthStateChanged(auth, async (user) => {
   S.unsubs.forEach((u) => u());
   S.unsubs = [];
+  S.fishLoaded = false;
   S.user = user;
   S.profile = null;
   if (!user) { S.view = "login"; render(); return; }
@@ -65,8 +67,9 @@ function subscribe(user) {
   const onErr = (e) => console.error(e);
   S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
     S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
+    S.fishLoaded = true;
     refresh();
-  }, onErr));
+  }, (e) => { console.error(e); S.fishLoaded = true; refresh(); }));
   S.unsubs.push(onSnapshot(doc(db, "settings", "app"), (s) => {
     S.settings = { ...U.DEFAULT_SETTINGS, ...(s.exists() ? s.data() : {}) };
     refresh();
@@ -94,6 +97,7 @@ function render() {
   else if (v === "profile") $app.innerHTML = profileHtml();
   else if (v === "address") $app.innerHTML = addressHtml();
   else if (v === "done") $app.innerHTML = doneHtml();
+  else if (v === "product") $app.innerHTML = productHtml();
   if (v === "home") updateHome();
   renderNav();
 }
@@ -101,7 +105,7 @@ function render() {
 // Called when Firestore data changes: avoid clobbering what the user is typing.
 function refresh() {
   if (S.view === "home") { updateHome(); renderNav(); return; }
-  if (!["cart", "orders"].includes(S.view)) { renderNav(); return; }
+  if (!["cart", "orders", "product"].includes(S.view)) { renderNav(); return; }
   const a = document.activeElement;
   if (a && ["INPUT", "TEXTAREA"].includes(a.tagName) && $app.contains(a)) return;
   render();
@@ -113,7 +117,7 @@ function renderNav() {
   const n = S.cart.length;
   const items = [["home", "🏠", t("nav.home")], ["cart", "🛒", t("nav.cart")], ["orders", "📦", t("nav.orders")], ["profile", "👤", t("nav.profile")]];
   $nav.innerHTML = `<div class="nav"><div class="in">${items.map(([v, i, l]) =>
-    `<button data-act="nav" data-v="${v}" class="${S.view === v ? "on" : ""}"><b>${i}</b>${l}${v === "cart" && n ? `<span class="cnt">${n}</span>` : ""}</button>`
+    `<button data-act="nav" data-v="${v}" class="${(S.view === "product" ? "home" : S.view) === v ? "on" : ""}"><b>${i}</b>${l}${v === "cart" && n ? `<span class="cnt">${n}</span>` : ""}</button>`
   ).join("")}</div></div>`;
 }
 
@@ -186,18 +190,16 @@ function homeHtml() {
       <input id="q" type="search" placeholder="${t("search.ph")}" autocomplete="off" value="${esc(S.search)}">
       <div id="suggest" class="suggest hidden"></div>
     </div>
+    <div class="catlabel">${t("cat.label")}</div>
     <div id="cats" class="cats"></div>
     <div id="grid" class="grid"></div>`;
 }
 
 function updateHome() {
-  const cats = [...new Set(S.fish.map(catOf))];
-  if (S.cat !== "all" && !cats.includes(S.cat)) S.cat = "all";
   const catsEl = document.getElementById("cats");
   if (catsEl) {
-    catsEl.innerHTML = cats.length < 2 ? "" :
-      [["all", t("all")], ...cats.map((c) => [c, t("cat." + c)])]
-        .map(([c, l]) => `<button class="chip ${S.cat === c ? "on" : ""}" data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
+    catsEl.innerHTML = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])]
+      .map(([c, l]) => `<button class="chip ${S.cat === c ? "on" : ""}" data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
   }
   drawGrid();
 }
@@ -206,6 +208,7 @@ function drawGrid() {
   const el = document.getElementById("grid");
   if (!el) return;
   const list = S.fish.filter((f) => (S.cat === "all" || catOf(f) === S.cat) && U.matchesFish(f, S.search));
+  if (!S.fishLoaded) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("loading")}</div>`; return; }
   if (!S.fish.length) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("none")}</div>`; return; }
   if (!list.length) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("nomatch")}</div>`; return; }
   el.innerHTML = list.map(cardHtml).join("");
@@ -225,9 +228,9 @@ function cardHtml(f) {
     ? `<button class="btn sm" disabled>${t("out")}</button>`
     : `<button class="btn sm ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`;
   return `<div class="card ${out ? "out" : ""}">
-    <div class="imgbox">${imgsHtml(f)}</div>
+    <div class="imgbox" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div>
     <div class="body">
-      <div class="nm">${esc(f.nameBn)}${f.nameEn ? ` <span>(${esc(f.nameEn)})</span>` : ""}</div>
+      <div class="nm" data-act="open" data-id="${f.id}">${esc(f.nameBn)}${f.nameEn ? ` <span>(${esc(f.nameEn)})</span>` : ""}</div>
       ${f.sizeNote ? `<div class="note">${esc(f.sizeNote)}</div>` : ""}
       <div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
       ${btn}
@@ -242,6 +245,44 @@ function drawSuggest() {
   el.innerHTML = matches.map((f) =>
     `<button type="button" data-act="pick" data-id="${f.id}">${esc(f.nameBn)}<small>${esc(f.nameEn || "")}</small></button>`).join("");
   el.classList.remove("hidden");
+}
+
+// ---- product page
+function openProduct(id) {
+  if (S.view !== "product") { S.homeY = window.scrollY; history.pushState({ p: 1 }, ""); }
+  S.productId = id;
+  go("product");
+}
+function closeProduct() {
+  if (history.state && history.state.p) history.back();
+  else { S.view = "home"; render(); window.scrollTo(0, S.homeY); }
+}
+window.addEventListener("popstate", () => {
+  if (S.view === "product") { S.view = "home"; render(); window.scrollTo(0, S.homeY); }
+});
+
+function productHtml() {
+  const back = `<button class="btn sm ghost" data-act="back">${t("prod.back")}</button>`;
+  if (!S.fishLoaded) return `<div class="topbar">${back}</div><div class="center">${t("loading")}</div>`;
+  const f = S.fish.find((x) => x.id === S.productId);
+  if (!f) return `<div class="topbar">${back}</div><div class="center">${t("nomatch")}</div>`;
+  const imgs = U.fishImages(f);
+  const inCart = S.cart.find((c) => c.fishId === f.id);
+  const out = f.available === false;
+  const similar = [...S.fish.filter((x) => x.id !== f.id && catOf(x) === catOf(f)), ...S.fish.filter((x) => x.id !== f.id && catOf(x) !== catOf(f))]
+    .filter((x) => x.available !== false).slice(0, 8);
+  return `<div class="topbar">${back}</div>
+    <div class="pimg">${imgs.length
+      ? `<div class="slider">${imgs.map((x) => `<img src="${esc(x)}" alt="">`).join("")}</div>${imgs.length > 1 ? `<span class="imgcount">${imgs.length} 📷</span>` : ""}`
+      : `<div class="ph">${catIcon[catOf(f)] || "🐟"}</div>`}</div>
+    <div class="box">
+      <div style="font-size:20px;font-weight:700">${esc(f.nameBn)}${f.nameEn ? ` <span class="muted" style="font-weight:400">(${esc(f.nameEn)})</span>` : ""}</div>
+      <div class="muted small mt-s">${esc(t("cat." + catOf(f)))}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div>
+      <div class="mt-s" style="color:var(--teal);font-size:24px;font-weight:700">${rs(f.pricePerKg)}<small class="muted" style="font-size:13px;font-weight:400">${t("perKg")}</small></div>
+      ${out ? `<button class="btn block mt" disabled>${t("out")}</button>`
+        : `<button class="btn block mt ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`}
+    </div>
+    ${similar.length ? `<h3 style="margin:18px 0 0">${t("prod.similar")}</h3><div class="grid">${similar.map(cardHtml).join("")}</div>` : ""}`;
 }
 
 // ---- quantity sheet
@@ -348,6 +389,7 @@ function cartHtml() {
   <div class="box"><h3>${t("cart.address")}</h3>
     ${a ? `<div><b>${esc(S.profile.name)}</b> · ${esc(S.profile.phone)}</div>
         <div class="muted">${esc(a.room)}, ${esc(a.area)}${a.landmark ? " (" + esc(a.landmark) + ")" : ""}</div>` : `<div class="banner">${t("cart.noaddr")}</div>`}
+    ${a && U.inDeliveryArea(a.lat, a.lng, S.settings) === false ? `<div class="banner err mt-s">${t("place.far")}</div>` : ""}
     <button class="btn sm ghost mt-s" data-act="edit-address" data-back="cart">${a ? t("cart.editAddr") : t("cart.setAddr")}</button>
   </div>
 
@@ -365,6 +407,10 @@ function cartHtml() {
         <label class="f">${t("cart.utr")}</label>
         <input id="utr" type="text" autocomplete="off" maxlength="24" value="${esc(ck.utr)}" placeholder="${t("cart.utrEx")}">
       </div>` : `<div class="banner err">${t("cart.noUpi")}</div>`) : ""}
+  </div>
+
+  <div class="box"><h3>${t("cart.remarks")}</h3>
+    <textarea id="remarks" maxlength="300" placeholder="${t("cart.remarksPh")}">${esc(ck.remarks)}</textarea>
   </div>
 
   <div class="box">
@@ -385,6 +431,7 @@ async function placeOrder() {
   const a = S.profile?.address;
   if (!a || !S.profile.name) return toast(t("place.addr"));
   const ck = S.checkout;
+  if (U.inDeliveryArea(a.lat, a.lng, S.settings) === false) return toast(t("place.far"));
   if (!ck.date) return toast(t("place.date"));
   if (!ck.slot) return toast(t("place.slot"));
   if ((S.settings.closedDates || []).includes(ck.date)) return toast(t("place.dateClosed"));
@@ -415,6 +462,8 @@ async function placeOrder() {
     status: "placed",
     createdAt: serverTimestamp()
   };
+  const remarks = (val("remarks") || ck.remarks || "").trim().slice(0, 300);
+  if (remarks) order.remarks = remarks;
 
   S.placing = true;
   render();
@@ -423,7 +472,7 @@ async function placeOrder() {
     S.lastOrder = { id: ref.id, date: order.deliveryDate, slot: order.deliverySlot, total: order.total, pay };
     S.cart = [];
     saveCart();
-    S.checkout = { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "" };
+    S.checkout = { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "", remarks: "" };
     S.placing = false;
     go("done");
   } catch (e) {
@@ -494,6 +543,7 @@ function orderCard(o) {
     <div class="row between"><b>#${U.shortId(o.id)}</b><span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${t("st." + o.status)}</span></div>
     <div class="small mt-s"><b>📅 ${dateLabel(o.deliveryDate)}</b> · ${esc(o.deliverySlot)}</div>
     ${stepper}${reasonLine}
+    ${o.remarks ? `<div class="small mt-s">📝 ${esc(o.remarks)}</div>` : ""}
     <div class="mt-s">${(o.items || []).map((i) =>
       `<div class="line"><span>${esc(U.fishTitle(i))} · ${gramsLabel(i.grams)}</span><span>${rs(i.amount)}</span></div>`).join("")}
       <div class="line"><span class="muted">${t("cart.delivery")}</span><span>${rs(o.deliveryCharge)}</span></div>
@@ -626,7 +676,9 @@ function addressHtml() {
       ${S.profile?.address ? `<button class="btn ghost block mt-s" data-act="nav" data-v="${S.returnTo}">${t("addr.back")}</button>` : ""}
     </div>`;
 }
-const locOk = (a) => `${t("addr.locOk")} · <a target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">${t("profile.map")}</a>`;
+const locOk = (a) => U.inDeliveryArea(a.lat, a.lng, S.settings) === false
+  ? `<b style="color:var(--danger)">${t("addr.far")}</b>`
+  : `${t("addr.locOk")} · <a target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">${t("profile.map")}</a>`;
 
 function locate() {
   const st = document.getElementById("loc-status");
@@ -635,6 +687,7 @@ function locate() {
   navigator.geolocation.getCurrentPosition(async (pos) => {
     const lat = +pos.coords.latitude.toFixed(6), lng = +pos.coords.longitude.toFixed(6);
     Object.assign(S.addrDraft, { lat, lng });
+    if (U.inDeliveryArea(lat, lng, S.settings) === false) { st.innerHTML = locOk(S.addrDraft); return; }
     st.innerHTML = locOk(S.addrDraft) + " · " + t("addr.finding");
     try {
       const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=${lat}&lon=${lng}&accept-language=${getLang()}`);
@@ -662,7 +715,8 @@ async function saveAddress() {
   if (!name) return toast(t("addr.needName"));
   if (!a.room) return toast(t("addr.needRoom"));
   if (!a.area) return toast(t("addr.needArea"));
-  if (a.lat == null && !confirm(t("addr.noPin"))) return;
+  if (a.lat == null) return toast(t("addr.needPin"));
+  if (U.inDeliveryArea(a.lat, a.lng, S.settings) === false) return toast(t("addr.far"));
   const clean = { type: a.type || "home", area: a.area, room: a.room, landmark: a.landmark, lat: a.lat ?? null, lng: a.lng ?? null };
   try {
     await setDoc(doc(db, "users", S.user.uid), { name, phone: S.profile.phone, address: clean }, { merge: true });
@@ -691,6 +745,8 @@ document.addEventListener("click", (e) => {
     case "authmode": S.authDraft = readAuth(); S.authMode = d.v; render(); break;
     case "lang": S.authDraft = readAuth(); setLang(d.v); render(); break;
     case "cat": S.cat = d.v; updateHome(); break;
+    case "open": openProduct(d.id); break;
+    case "back": closeProduct(); break;
     case "pick": {
       const f = S.fish.find((x) => x.id === d.id);
       S.search = f ? f.nameBn : "";
@@ -728,6 +784,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("input", (e) => {
   if (e.target.id === "q") { S.search = e.target.value; drawSuggest(); drawGrid(); }
   else if (e.target.id === "utr") S.checkout.utr = e.target.value;
+  else if (e.target.id === "remarks") S.checkout.remarks = e.target.value;
   else if (e.target.dataset && e.target.dataset.rv && S.rv[e.target.dataset.id]) S.rv[e.target.dataset.id][e.target.dataset.rv] = e.target.value;
   else if (e.target.id === "cancel-note" && S.cancelFor) S.cancelFor.note = e.target.value;
   else if (e.target.id === "ad-area" && S.addrDraft) S.addrDraft.auto = false;

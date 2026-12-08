@@ -12,7 +12,7 @@ const { esc, rs, toast } = U;
 // Admin is English only, so these do not use the customer language setting.
 const STATUS = { placed: "Order placed", at_market: "At the market", out_for_delivery: "Out for delivery", delivered: "Delivered", cancelled: "Cancelled" };
 const PAY_METHOD = { cod: "Cash on delivery", upi_delivery: "UPI on delivery", upi_now: "UPI in advance" };
-const CATEGORIES = { fish: "Fish", chicken: "Chicken", meat: "Meat", veg: "Vegetables" };
+const CATEGORIES = { fish: "Fish", chicken: "Chicken", meat: "Mutton", veg: "Vegetables" };
 const CANCEL_REASON_EN = U.CANCEL_REASON_EN;
 const stars = (n) => `<span style="color:#f0a500">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>`;
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -103,10 +103,10 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Fish & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["settings", "Settings"]];
+    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) =>
       `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
-    $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, settings: settingsTab }[A.tab]();
+    $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, settings: settingsTab }[A.tab]();
   }
   // Data snapshots must never swap the DOM while the user is typing or in the middle of a tap.
   let pointerDown = false;
@@ -129,6 +129,11 @@ function initAdmin() {
   function payLine(o) {
     const p = o.payment || {};
     const m = PAY_METHOD[p.method] || p.method || "";
+    if (o.status === "cancelled") {
+      if (p.method !== "upi_now") return m;
+      return `${m} · ` + (p.status === "refunded" ? '<span class="badge delivered">Refunded</span>' : p.status === "void" ? '<span class="badge">No refund needed</span>'
+        : `<span class="badge warn">Refund due</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>`);
+    }
     if (p.status === "paid") return `${m} · <span class="badge delivered">Payment received</span>`;
     if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>`;
     return `${m} · ${o.codCollected ? '<span class="badge">Cash collected by partner</span>' : '<span class="badge warn">Cash pending</span>'}`;
@@ -146,6 +151,8 @@ function initAdmin() {
         </div>
         <span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${STATUS[o.status] || o.status}</span></div>
       <div class="small mt-s"><b>📅 For ${dateLabel(o.deliveryDate)}</b> · ${esc(o.deliverySlot)} <span class="muted">· ordered ${timeLabel(createdMs(o))}</span></div>
+      ${cancelled && o.cancelledAt ? `<div class="small muted">Cancelled ${timeLabel(o.cancelledAt.toMillis?.() ?? 0)}</div>` : ""}
+      ${o.remarks ? `<div class="small mt-s"><b>📝 Customer remarks:</b> ${esc(o.remarks)}</div>` : ""}
       ${cancelled && o.cancelReason ? `<div class="small mt-s" style="color:var(--danger)">Reason - ${esc(CANCEL_REASON_EN[o.cancelReason] || o.cancelReason)}${o.cancelNote ? ": " + esc(o.cancelNote) : ""}</div>` : ""}
       <div class="row wrap mt-s small">
         <a href="tel:${phone}">📞 ${esc(o.phone)}</a>
@@ -207,20 +214,20 @@ function initAdmin() {
         </div>` : ""}
         ${pendingUpi ? `<div class="banner mt-s">${pendingUpi} order(s) with UPI payment still to verify.</div>` : ""}
       </div>
-      ${list.map(orderCard).join("")}`;
+      ${active.map(orderCard).join("")}`;
   }
 
   // ------------------------------------------------------------ future bookings tab
   function futureTab() {
-    const list = [...A.future].sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || createdMs(a) - createdMs(b));
+    const list = A.future.filter((o) => o.status !== "cancelled").sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || createdMs(a) - createdMs(b));
     const byDate = new Map();
     list.forEach((o) => { if (!byDate.has(o.deliveryDate)) byDate.set(o.deliveryDate, []); byDate.get(o.deliveryDate).push(o); });
     return `<div class="box row wrap">
         <b>From</b><input type="date" id="fdate" value="${A.futureFrom}" min="${U.istDate(1)}" style="width:auto">
         <button class="btn sm light" data-act="future-reset">Day after tomorrow</button>
-        <span class="grow"></span><span class="muted small">${list.filter((o) => o.status !== "cancelled").length} active orders</span></div>
+        <span class="grow"></span><span class="muted small">${list.length} active orders</span></div>
       ${byDate.size ? [...byDate.entries()].map(([d, os]) => {
-        const act = os.filter((o) => o.status !== "cancelled");
+        const act = os;
         const kg = act.reduce((s, o) => s + (o.items || []).reduce((a, i) => a + i.grams, 0), 0);
         return `<h3 style="margin:16px 0 0">📅 ${dateLabel(d)} <span class="muted small">· ${act.length} orders · ${gramsLabel(kg)} · ${rs(act.reduce((s, o) => s + o.total, 0))}</span></h3>${os.map(orderCard).join("")}`;
       }).join("") : '<div class="box center">No bookings from this date onward.</div>'}`;
@@ -235,7 +242,7 @@ function initAdmin() {
           <button class="btn ghost" data-act="fish-new">Add new</button></div>
         <div class="muted small mt-s">(Set a price for Magur and Bata and tick "Available". Add the other fish and all photos yourself.)</div></div>`;
     }
-    return `<div class="row between"><h3 style="margin:10px 0">Fish & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
+    return `<div class="row between"><h3 style="margin:10px 0">Items & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
       <div class="box">${A.fish.map((f) => `
         <div class="fishrow">
           ${U.fishImages(f)[0] ? `<img class="thumb" src="${esc(U.fishImages(f)[0])}" alt="">` : '<div class="thumb"></div>'}
@@ -378,6 +385,14 @@ function initAdmin() {
       <div class="muted small mt-s">Cancelled orders that were prepaid by UPI show up here. Send the money back from your UPI app, then mark it here.</div>`;
   }
 
+  // ------------------------------------------------------------ cancelled tab
+  function cancelledTab() {
+    const ms = (o) => o.cancelledAt?.toMillis?.() ?? createdMs(o);
+    const list = [...A.cancelled].sort((a, b) => ms(b) - ms(a));
+    return `<div class="row between"><h3 style="margin:10px 0">Cancelled orders</h3><span class="muted small">${list.length} total</span></div>
+      ${list.length ? list.map(orderCard).join("") : '<div class="box center">No cancelled orders</div>'}`;
+  }
+
   // ------------------------------------------------------------ settings tab
   function settingsTab() {
     const s = A.settings;
@@ -388,6 +403,12 @@ function initAdmin() {
           <div class="grow"><label class="f">UPI in advance above (₹)</label><input id="s-pre" type="number" min="0" value="${s.prepaidThreshold}"></div></div>
         <label class="f">Your UPI ID (e.g. name@okhdfcbank)</label><input id="s-upi" type="text" value="${esc(s.upiId)}">
         <label class="f">WhatsApp number (for customers, 10 digits)</label><input id="s-wa" type="tel" value="${esc(s.whatsapp)}">
+        <h3 class="mt">Delivery area</h3>
+        <div class="muted small">Customers outside this circle cannot save an address or order.</div>
+        <div class="row"><div class="grow"><label class="f">Radius (km, 0 = no limit)</label><input id="s-rad" type="number" min="0" step="0.5" value="${s.deliveryRadiusKm}"></div></div>
+        <div class="row"><div class="grow"><label class="f">Centre latitude</label><input id="s-lat" type="number" step="any" value="${s.centerLat}"></div>
+          <div class="grow"><label class="f">Centre longitude</label><input id="s-lng" type="number" step="any" value="${s.centerLng}"></div></div>
+        <button class="btn sm ghost mt-s" data-act="center-here">📍 Set centre from my current location</button>
         <button class="btn green block mt" data-act="settings-save">Save</button></div>
       <div class="box"><h3>Closed dates</h3>
         <div class="muted small">Customers cannot book for these dates.</div>
@@ -403,7 +424,10 @@ function initAdmin() {
       bookingOpen: document.getElementById("s-open").checked,
       deliveryCharge: Math.max(0, Number(document.getElementById("s-del").value) || 0),
       prepaidThreshold: Math.max(0, Number(document.getElementById("s-pre").value) || 0),
-      upiId: upi, whatsapp: U.cleanPhone(document.getElementById("s-wa").value)
+      upiId: upi, whatsapp: U.cleanPhone(document.getElementById("s-wa").value),
+      deliveryRadiusKm: Math.max(0, Number(document.getElementById("s-rad").value) || 0),
+      centerLat: Number(document.getElementById("s-lat").value) || U.DEFAULT_SETTINGS.centerLat,
+      centerLng: Number(document.getElementById("s-lng").value) || U.DEFAULT_SETTINGS.centerLng
     };
     try { await setDoc(doc(db, "settings", "app"), data, { merge: true }); toast("Settings saved"); }
     catch (e) { console.error(e); toast("Could not save"); }
@@ -420,7 +444,7 @@ function initAdmin() {
       customerName: o.customerName, phone: o.phone, address: o.address,
       items: (o.items || []).map((i) => ({ nameBn: i.nameBn, nameEn: i.nameEn || "", grams: i.grams })),
       deliveryDate: o.deliveryDate, deliverySlot: o.deliverySlot, status: o.status,
-      collect: U.collectAmount(o), updatedAt: serverTimestamp()
+      remarks: o.remarks || "", collect: U.collectAmount(o), updatedAt: serverTimestamp()
     };
   }
   const find = (id) => A.orders.find((o) => o.id === id) || A.cancelled.find((o) => o.id === id);
@@ -545,6 +569,14 @@ function initAdmin() {
         if (confirm("Mark as no refund needed?")) updateDoc(doc(db, "orders", d.id), { "payment.status": "void" }).catch(() => toast("Could not save"));
         break;
       case "settings-save": saveSettings(); break;
+      case "center-here":
+        if (!navigator.geolocation) return toast("Location not supported");
+        navigator.geolocation.getCurrentPosition((p) => {
+          document.getElementById("s-lat").value = p.coords.latitude.toFixed(6);
+          document.getElementById("s-lng").value = p.coords.longitude.toFixed(6);
+          toast("Centre set. Press Save.");
+        }, () => toast("Could not get location"), { enableHighAccuracy: true, timeout: 15000 });
+        break;
       case "closed-add": {
         const v = document.getElementById("s-closed").value;
         if (!v) return toast("Pick a date");
