@@ -1,5 +1,5 @@
 // Network-first service worker: always tries the network, falls back to cache when offline.
-const CACHE = 'taajify-v5';
+const CACHE = 'taajify-v6';
 const SHELL = [
   './', 'index.html', 'admin.html', 'delivery.html', 'css/style.css',
   'js/fb.js', 'js/firebase-config.js', 'js/util.js', 'js/i18n.js', 'js/gate.js',
