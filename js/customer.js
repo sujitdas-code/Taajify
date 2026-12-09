@@ -4,7 +4,7 @@ import {
   collection, doc, getDoc, setDoc, addDoc, updateDoc, onSnapshot, query, where, writeBatch, serverTimestamp
 } from "./fb.js";
 import * as U from "./util.js";
-import { t, LANGS, getLang, setLang, gramsLabel, dateLabel, authErrorText } from "./i18n.js";
+import { t, LANGS, getLang, setLang, gramsLabel, dateLabel, dayMonth, authErrorText } from "./i18n.js";
 
 const { esc, rs, toast } = U;
 const $app = document.getElementById("app");
@@ -17,7 +17,7 @@ const S = {
   view: "login", authMode: "login", pendingSignup: null,
   search: "", cat: "all",
   cart: loadCart(),
-  checkout: { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "", remarks: "" },
+  checkout: { date: null, slot: null, pay: null, utr: "", proof: "", customTime: "", remarks: "" },
   sheet: null, cancelFor: null, rv: {}, authDraft: {}, addrDraft: null, returnTo: "home", lastOrder: null, placing: false,
   unsubs: []
 };
@@ -32,6 +32,7 @@ const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a
 const val = (id) => (document.getElementById(id)?.value ?? "");
 const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || String(a.nameBn).localeCompare(String(b.nameBn));
 const catOf = (f) => f.category || "fish";
+const catSoon = (f) => S.settings.catStatus?.[catOf(f)] === "soon";
 const catIcon = { fish: "🐟", chicken: "🍗", meat: "🐐", veg: "🥬" };
 
 // ---------------------------------------------------------------- auth + data
@@ -185,7 +186,7 @@ function homeHtml() {
   const first = (S.profile?.name || "").split(" ")[0];
   return `<div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify">
       <div class="hi">${t("hello")}${first ? `,<br><b>${esc(first)}</b>` : ""}</div></div>
-    ${S.settings.bookingOpen === false ? `<div class="banner err">${t("closed")}</div>` : ""}
+    <div id="notices">${noticesHtml()}</div>
     <div class="searchwrap">
       <input id="q" type="search" placeholder="${t("search.ph")}" autocomplete="off" value="${esc(S.search)}">
       <div id="suggest" class="suggest hidden"></div>
@@ -195,7 +196,23 @@ function homeHtml() {
     <div id="grid" class="grid"></div>`;
 }
 
+function noticesHtml() {
+  return (S.settings.bookingOpen === false ? `<div class="banner err">${t("closed")}</div>` : "") + closedBanner();
+}
+
+function closedBanner() {
+  const today = U.istDate(0);
+  const ds = [...new Set(S.settings.closedDates || [])].filter((d) => d >= today).sort();
+  if (!ds.length) return "";
+  const groups = [];
+  ds.forEach((d) => { const g = groups[groups.length - 1]; if (g && U.addDays(g[1], 1) === d) g[1] = d; else groups.push([d, d]); });
+  const parts = groups.map(([a, b]) => (a === b ? t("closed.on", { d: dayMonth(a) }) : t("closed.range", { a: dayMonth(a), b: dayMonth(b) })));
+  return `<div class="banner">${t("closed.notice", { dates: parts.join(", ") })}</div>`;
+}
+
 function updateHome() {
+  const nEl = document.getElementById("notices");
+  if (nEl) nEl.innerHTML = noticesHtml();
   const catsEl = document.getElementById("cats");
   if (catsEl) {
     catsEl.innerHTML = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])]
@@ -224,7 +241,8 @@ function imgsHtml(f) {
 function cardHtml(f) {
   const inCart = S.cart.find((c) => c.fishId === f.id);
   const out = f.available === false;
-  const btn = out
+  const btn = catSoon(f) ? `<button class="btn sm soon" disabled>${t("soon")}</button>`
+    : out
     ? `<button class="btn sm" disabled>${t("out")}</button>`
     : `<button class="btn sm ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`;
   return `<div class="card ${out ? "out" : ""}">
@@ -279,7 +297,8 @@ function productHtml() {
       <div style="font-size:20px;font-weight:700">${esc(f.nameBn)}${f.nameEn ? ` <span class="muted" style="font-weight:400">(${esc(f.nameEn)})</span>` : ""}</div>
       <div class="muted small mt-s">${esc(t("cat." + catOf(f)))}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div>
       <div class="mt-s" style="color:var(--teal);font-size:24px;font-weight:700">${rs(f.pricePerKg)}<small class="muted" style="font-size:13px;font-weight:400">${t("perKg")}</small></div>
-      ${out ? `<button class="btn block mt" disabled>${t("out")}</button>`
+      ${catSoon(f) ? `<button class="btn block mt soon" disabled>${t("soon")}</button>`
+        : out ? `<button class="btn block mt" disabled>${t("out")}</button>`
         : `<button class="btn block mt ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`}
     </div>
     ${similar.length ? `<h3 style="margin:18px 0 0">${t("prod.similar")}</h3><div class="grid">${similar.map(cardHtml).join("")}</div>` : ""}`;
@@ -288,7 +307,7 @@ function productHtml() {
 // ---- quantity sheet
 function openSheet(fishId) {
   const f = S.fish.find((x) => x.id === fishId);
-  if (!f || f.available === false) return;
+  if (!f || f.available === false || catSoon(f)) return;
   const cur = S.cart.find((c) => c.fishId === fishId);
   S.sheet = { fishId, grams: cur ? cur.grams : 500, editing: !!cur };
   drawSheet();
@@ -329,7 +348,7 @@ function sheetOk() {
 function cartLines() {
   return S.cart.map((c) => {
     const f = S.fish.find((x) => x.id === c.fishId);
-    if (!f || f.available === false) return { missing: true, c, f };
+    if (!f || f.available === false || catSoon(f)) return { missing: true, c, f };
     return { f, grams: c.grams, amount: U.lineAmount(f.pricePerKg, c.grams) };
   });
 }
@@ -403,9 +422,13 @@ function cartHtml() {
         <div class="row between mt-s"><code style="font-size:16px">${esc(upiId)}</code>
           <button class="btn sm ghost" data-act="copy" data-v="${esc(upiId)}">${t("cart.copy")}</button></div>
         <a class="btn block green mt-s" href="${esc(upiLink)}">${t("cart.openUpi")}</a>
-        <label class="row mt-s"><input type="checkbox" id="paid-ok" ${ck.paidOk ? "checked" : ""}> <b>${t("cart.paidConfirm")}</b></label>
         <label class="f">${t("cart.utr")}</label>
         <input id="utr" type="text" autocomplete="off" maxlength="24" value="${esc(ck.utr)}" placeholder="${t("cart.utrEx")}">
+        <div class="small muted mt-s" style="text-align:center">${t("cart.or")}</div>
+        <label class="f">${t("cart.proof")}</label>
+        ${ck.proof ? `<div class="row"><img class="thumb" style="width:70px;height:70px" src="${esc(ck.proof)}" alt=""><button class="btn sm ghost" data-act="proof-clear">${t("cart.proofRemove")}</button></div>`
+          : `<input id="proof-file" type="file" accept="image/*">`}
+        <div class="small muted mt-s">${t("cart.proofNote")}</div>
       </div>` : `<div class="banner err">${t("cart.noUpi")}</div>`) : ""}
   </div>
 
@@ -442,9 +465,9 @@ async function placeOrder() {
   let utr = "";
   if (pay === "upi_now") {
     if (!(S.settings.upiId || "").trim()) return toast(t("place.noUpi"));
-    if (!ck.paidOk) return toast(t("place.paid"));
     utr = (val("utr") || ck.utr).trim();
     if (utr && !/^[A-Za-z0-9]{10,24}$/.test(utr)) return toast(t("place.utr"));
+    if (!utr && !ck.proof) return toast(t("place.proofNeed"));
   }
 
   const order = {
@@ -458,7 +481,7 @@ async function placeOrder() {
     total: tot.total,
     deliveryDate: ck.date,
     deliverySlot: ck.slot,
-    payment: { method: pay, status: pay === "upi_now" ? "submitted" : "pending", utr },
+    payment: { method: pay, status: pay === "upi_now" ? "submitted" : "pending", utr, ...(pay === "upi_now" && ck.proof ? { proof: ck.proof } : {}) },
     status: "placed",
     createdAt: serverTimestamp()
   };
@@ -472,7 +495,7 @@ async function placeOrder() {
     S.lastOrder = { id: ref.id, date: order.deliveryDate, slot: order.deliverySlot, total: order.total, pay };
     S.cart = [];
     saveCart();
-    S.checkout = { date: null, slot: null, pay: null, utr: "", paidOk: false, customTime: "", remarks: "" };
+    S.checkout = { date: null, slot: null, pay: null, utr: "", proof: "", customTime: "", remarks: "" };
     S.placing = false;
     go("done");
   } catch (e) {
@@ -629,7 +652,7 @@ function reorder(id) {
   let added = 0;
   for (const it of o.items || []) {
     const f = S.fish.find((x) => x.id === it.fishId);
-    if (!f || f.available === false) continue;
+    if (!f || f.available === false || catSoon(f)) continue;
     const cur = S.cart.find((c) => c.fishId === it.fishId);
     if (cur) cur.grams = it.grams; else S.cart.push({ fishId: it.fishId, grams: it.grams });
     added++;
@@ -644,7 +667,11 @@ function profileHtml() {
   const a = S.profile?.address;
   const wa = U.cleanPhone(S.settings.whatsapp || "");
   return `<div class="topbar"><h2 style="margin:0">${t("profile.title")}</h2></div>
-    <div class="box"><b>${esc(S.profile?.name || "")}</b><div class="muted">${esc(S.profile?.phone || "")}</div></div>
+    <div class="box row">
+      ${S.profile?.photo ? `<img class="avatar" src="${esc(S.profile.photo)}" alt="">` : `<div class="avatar">${esc((S.profile?.name || "?").trim().charAt(0).toUpperCase())}</div>`}
+      <div class="grow"><b>${esc(S.profile?.name || "")}</b><div class="muted">${esc(S.profile?.phone || "")}</div>
+        <label class="small" style="color:var(--teal);cursor:pointer;font-weight:600">${t("profile.photo")}<input id="photo-file" type="file" accept="image/*" style="display:none"></label></div>
+    </div>
     <div class="box"><h3>${t("cart.address")}</h3>
       ${a ? `<div>${esc(a.room)}, ${esc(a.area)}${a.landmark ? " (" + esc(a.landmark) + ")" : ""}</div>
         ${a.lat != null ? `<a class="small" target="_blank" rel="noopener" href="${esc(U.mapsView(a))}">${t("profile.map")}</a>` : ""}`
@@ -737,9 +764,9 @@ document.addEventListener("click", (e) => {
   }
   if (e.target.id === "sheet") { S.sheet = null; drawSheet(); return; }
   if (e.target.id === "cancelsheet") { S.cancelFor = null; drawCancel(); return; }
-  const t = e.target.closest("[data-act]");
-  if (!t) return;
-  const d = t.dataset;
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  const d = el.dataset;
   switch (d.act) {
     case "nav": if (d.v === "address") S.addrDraft = null; go(d.v); break;
     case "authmode": S.authDraft = readAuth(); S.authMode = d.v; render(); break;
@@ -747,6 +774,7 @@ document.addEventListener("click", (e) => {
     case "cat": S.cat = d.v; updateHome(); break;
     case "open": openProduct(d.id); break;
     case "back": closeProduct(); break;
+    case "proof-clear": S.checkout.proof = ""; render(); break;
     case "pick": {
       const f = S.fish.find((x) => x.id === d.id);
       S.search = f ? f.nameBn : "";
@@ -774,7 +802,7 @@ document.addEventListener("click", (e) => {
     case "locate": locate(); break;
     case "atype":
       S.addrDraft.type = d.v;
-      document.querySelectorAll('[data-act="atype"]').forEach((b) => b.classList.toggle("on", b === t));
+      document.querySelectorAll('[data-act="atype"]').forEach((b) => b.classList.toggle("on", b === el));
       break;
     case "save-address": saveAddress(); break;
     case "logout": if (confirm(t("profile.confirmLogout"))) signOut(auth); break;
@@ -799,7 +827,19 @@ document.addEventListener("change", (e) => {
   } else if (id === "pick-time") {
     S.checkout.customTime = e.target.value;
     S.checkout.slot = e.target.value ? U.fmtTime(e.target.value) : null; render();
-  } else if (id === "paid-ok") S.checkout.paidOk = e.target.checked;
+  } else if (id === "proof-file") {
+    const file = e.target.files[0];
+    if (!file) return;
+    U.resizeImage(file, 900, 0.7).then((url) => { S.checkout.proof = url; render(); }).catch(() => toast(t("profile.photoFail")));
+  } else if (id === "photo-file") {
+    const file = e.target.files[0];
+    if (!file) return;
+    U.resizeImage(file, 256, 0.8).then(async (url) => {
+      await setDoc(doc(db, "users", S.user.uid), { photo: url }, { merge: true });
+      S.profile = { ...S.profile, photo: url };
+      render();
+    }).catch((x) => { console.error(x); toast(t("profile.photoFail")); });
+  }
 });
 
 document.addEventListener("submit", (e) => {

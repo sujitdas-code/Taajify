@@ -27,11 +27,11 @@ const D = {
     "auth.off": "Email/Password login is not enabled in Firebase", "auth.other": "Something went wrong",
     loading: "Loading…", hello: "Hello", closed: "New bookings are closed right now.",
     "search.ph": "Search… (Bengali or English)", all: "All", none: "No products added yet", nomatch: "Nothing found",
-    out: "Not today", add: "+ Add to cart", perKg: "/kg",
+    out: "Not today", soon: "Coming soon", add: "+ Add to cart", perKg: "/kg",
     "cat.fish": "Fish", "cat.chicken": "Chicken", "cat.veg": "Vegetables",
     "cat.label": "Category", "cat.mutton": "Mutton", "cat.meat": "Mutton",
     "prod.back": "← Back", "prod.similar": "You may also like", "prod.open": "View details",
-    "cart.remarks": "Remarks (optional)", "cart.remarksPh": "e.g. cut into small pieces",
+    "cart.remarks": "Remarks (optional)", "cart.remarksPh": "e.g. less oil, cut into small pieces",
     "addr.far": "Sorry, we do not deliver to this location yet.", "addr.needPin": "Please tap \"Use my current location\" so we can check that we deliver to you.",
     "place.far": "Sorry, we do not deliver to this location yet.",
     "sheet.q": "How much do you need?", "sheet.price": "Price", "sheet.cancel": "Cancel", "sheet.update": "Update", "sheet.add": "Add to cart",
@@ -42,7 +42,7 @@ const D = {
     "cart.address": "Address", "cart.noaddr": "No address saved", "cart.editAddr": "Change address", "cart.setAddr": "Add address",
     "cart.payment": "Payment", "cart.prepaid": "Orders above {amount} must be prepaid via UPI.",
     "cart.sendTo": "Send {amount} to this UPI ID:", "cart.copy": "Copy", "cart.openUpi": "Open UPI app",
-    "cart.utr": "UPI Transaction ID / UTR (optional)", "cart.utrEx": "e.g. 412345678901",
+    "cart.utr": "UPI Transaction ID / UTR", "cart.utrEx": "e.g. 412345678901",
     "cart.noUpi": "UPI is not set up yet. You cannot order right now, please tell the shop.",
     "cart.fish": "Fish total", "cart.delivery": "Delivery charge", "cart.total": "Total",
     "cart.cutoff": "You can cancel until 4 AM on the delivery day.", "cart.place": "Place order", "copied": "Copied",
@@ -63,6 +63,11 @@ const D = {
     "st.placed": "Order placed", "st.at_market": "At the market", "st.out_for_delivery": "Out for delivery", "st.delivered": "Delivered", "st.cancelled": "Cancelled",
     "profile.title": "Profile", "profile.map": "View on map", "profile.wa": "Contact on WhatsApp", "profile.logout": "Log out",
     "profile.confirmLogout": "Log out?", "profile.language": "Language",
+    "cart.or": "OR", "cart.proof": "Payment screenshot", "cart.proofRemove": "Remove", "cart.proofNote": "Enter the UTR or attach a screenshot (any one is required).",
+    "place.proofNeed": "Enter the UTR or attach the payment screenshot",
+    "profile.photo": "Change photo", "profile.photoFail": "Could not save the photo",
+    "closed.on": "on {d}", "closed.range": "from {a} to {b}",
+    "closed.notice": "⚠️ Our service will be unavailable {dates}. Bookings for these dates are closed. Sorry for the inconvenience.",
     "addr.title": "Delivery address", "addr.name": "Your name *", "addr.locate": "📍 Use my current location",
     "addr.locHint": "Sharing your location helps the delivery partner find you.", "addr.type": "Type",
     "addr.home": "Home", "addr.office": "Office", "addr.other": "Other", "addr.room": "Flat / room / building no. *",
@@ -93,11 +98,11 @@ const D = {
     "auth.off": "Firebase-এ Email/Password লগ ইন চালু করা নেই", "auth.other": "কিছু একটা সমস্যা হয়েছে",
     loading: "লোড হচ্ছে…", hello: "নমস্কার", closed: "এখন নতুন বুকিং বন্ধ আছে।",
     "search.ph": "খুঁজুন… (বাংলা বা English)", all: "সব", none: "এখনো কোনো পণ্য যোগ হয়নি", nomatch: "কিছু পাওয়া যায়নি",
-    out: "আজ নেই", add: "+ কার্টে দিন", perKg: "/কেজি",
+    out: "আজ নেই", soon: "খুব শীঘ্রই আসছে", add: "+ কার্টে দিন", perKg: "/কেজি",
     "cat.fish": "মাছ", "cat.chicken": "মুরগি", "cat.veg": "সবজি",
     "cat.label": "ক্যাটাগরি", "cat.mutton": "মাটন", "cat.meat": "মাটন",
     "prod.back": "← ফিরে যান", "prod.similar": "আরও দেখুন", "prod.open": "বিস্তারিত দেখুন",
-    "cart.remarks": "মন্তব্য (ঐচ্ছিক)", "cart.remarksPh": "যেমন: ছোট ছোট করে কাটা",
+    "cart.remarks": "মন্তব্য (ঐচ্ছিক)", "cart.remarksPh": "যেমন: তেল কম, ছোট ছোট করে কাটা",
     "addr.far": "দুঃখিত, এই লোকেশনে এখনো আমাদের ডেলিভারি হয় না।", "addr.needPin": "ডেলিভারি করা যাবে কিনা দেখার জন্য \"আমার বর্তমান লোকেশন নিন\" বাটন চাপুন।",
     "place.far": "দুঃখিত, এই লোকেশনে এখনো আমাদের ডেলিভারি হয় না।",
     "sheet.q": "কতটুকু লাগবে?", "sheet.price": "দাম", "sheet.cancel": "বাদ দিন", "sheet.update": "আপডেট করুন", "sheet.add": "কার্টে যোগ করুন",
@@ -108,7 +113,7 @@ const D = {
     "cart.address": "ঠিকানা", "cart.noaddr": "ঠিকানা সেভ করা নেই", "cart.editAddr": "ঠিকানা বদলান", "cart.setAddr": "ঠিকানা দিন",
     "cart.payment": "পেমেন্ট", "cart.prepaid": "{amount}-এর বেশি অর্ডার UPI-তে প্রিপেইড করতে হবে।",
     "cart.sendTo": "এই UPI ID-তে {amount} পাঠান:", "cart.copy": "কপি", "cart.openUpi": "UPI অ্যাপ খুলুন",
-    "cart.utr": "UPI Transaction ID / UTR (ঐচ্ছিক)", "cart.utrEx": "যেমন 412345678901",
+    "cart.utr": "UPI Transaction ID / UTR", "cart.utrEx": "যেমন 412345678901",
     "cart.noUpi": "UPI এখনো চালু হয়নি। এখন অর্ডার দিতে পারছেন না, দোকানে জানান।",
     "cart.fish": "মাছের দাম", "cart.delivery": "ডেলিভারি চার্জ", "cart.total": "মোট",
     "cart.cutoff": "অর্ডার ডেলিভারির দিন ভোর ৪টা পর্যন্ত ক্যান্সেল করা যাবে।", "cart.place": "অর্ডার করুন", copied: "কপি হয়েছে",
@@ -129,6 +134,11 @@ const D = {
     "st.placed": "অর্ডার নেওয়া হয়েছে", "st.at_market": "বাজারে", "st.out_for_delivery": "ডেলিভারির পথে", "st.delivered": "পৌঁছে গেছে", "st.cancelled": "ক্যান্সেল",
     "profile.title": "প্রোফাইল", "profile.map": "ম্যাপে দেখুন", "profile.wa": "WhatsApp-এ যোগাযোগ", "profile.logout": "লগ আউট",
     "profile.confirmLogout": "লগ আউট করবেন?", "profile.language": "ভাষা",
+    "cart.or": "অথবা", "cart.proof": "পেমেন্টের স্ক্রিনশট", "cart.proofRemove": "সরান", "cart.proofNote": "UTR লিখুন অথবা স্ক্রিনশট দিন (যেকোনো একটা দিতেই হবে)।",
+    "place.proofNeed": "UTR লিখুন অথবা পেমেন্টের স্ক্রিনশট দিন",
+    "profile.photo": "ছবি বদলান", "profile.photoFail": "ছবি সেভ হয়নি",
+    "closed.on": "{d}", "closed.range": "{a} থেকে {b}",
+    "closed.notice": "⚠️ {dates} আমাদের সার্ভিস বন্ধ থাকবে। এই দিনগুলোর জন্য বুকিং নেওয়া হবে না, অসুবিধার জন্য আমরা দুঃখিত।",
     "addr.title": "ডেলিভারির ঠিকানা", "addr.name": "আপনার নাম *", "addr.locate": "📍 আমার বর্তমান লোকেশন নিন",
     "addr.locHint": "লোকেশন দিলে ডেলিভারি বয় সহজে খুঁজে পাবে।", "addr.type": "ধরন",
     "addr.home": "বাড়ি", "addr.office": "অফিস", "addr.other": "অন্যান্য", "addr.room": "ফ্ল্যাট / রুম / বিল্ডিং নম্বর *",
@@ -165,6 +175,11 @@ export function gramsLabel(g) {
     return n + " " + t("kg");
   }
   return g + " " + t("g");
+}
+
+export function dayMonth(dateStr) {
+  const [, m, d] = dateStr.split("-").map(Number);
+  return `${d} ${D[lang].months[m - 1]}`;
 }
 
 export function dateLabel(dateStr) {

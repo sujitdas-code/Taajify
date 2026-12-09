@@ -103,10 +103,10 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["settings", "Settings"]];
+    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["categories", "Categories"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) =>
       `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
-    $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, settings: settingsTab }[A.tab]();
+    $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, categories: categoriesTab, settings: settingsTab }[A.tab]();
   }
   // Data snapshots must never swap the DOM while the user is typing or in the middle of a tap.
   let pointerDown = false;
@@ -126,16 +126,17 @@ function initAdmin() {
   document.addEventListener("focusout", onFocusOut);
 
   // ------------------------------------------------------------ orders tab
+  const proofImg = (o) => (o.payment?.proof ? `<img class="proofimg" src="${esc(o.payment.proof)}" alt="Payment screenshot" data-act="proof" data-id="${o.id}">` : "");
   function payLine(o) {
     const p = o.payment || {};
     const m = PAY_METHOD[p.method] || p.method || "";
     if (o.status === "cancelled") {
       if (p.method !== "upi_now") return m;
       return `${m} · ` + (p.status === "refunded" ? '<span class="badge delivered">Refunded</span>' : p.status === "void" ? '<span class="badge">No refund needed</span>'
-        : `<span class="badge warn">Refund due</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>`);
+        : `<span class="badge warn">Refund due</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}`);
     }
     if (p.status === "paid") return `${m} · <span class="badge delivered">Payment received</span>`;
-    if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>`;
+    if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>${proofImg(o)}`;
     return `${m} · ${o.codCollected ? '<span class="badge">Cash collected by partner</span>' : '<span class="badge warn">Cash pending</span>'}`;
   }
 
@@ -196,6 +197,7 @@ function initAdmin() {
         <button class="btn sm ghost" data-act="shift" data-n="1">▶</button>
         <button class="btn sm light" data-act="today" data-n="0">Today</button>
         <button class="btn sm light" data-act="today" data-n="1">Tomorrow</button>
+        <button class="btn sm ghost" data-act="csv">⬇ Download CSV</button>
         <span class="grow"></span>
         <b>${dateLabel(d)}</b>
       </div>
@@ -378,11 +380,53 @@ function initAdmin() {
         <div class="hd"><div><b>#${U.shortId(o.id)}</b> · <b>${esc(o.customerName)}</b></div><b>${rs(o.total)}</b></div>
         <div class="row wrap mt-s small"><a href="tel:${U.cleanPhone(o.phone)}">📞 ${esc(o.phone)}</a>
           <a target="_blank" rel="noopener" href="https://wa.me/91${U.cleanPhone(o.phone)}">WhatsApp</a>
-          <span>UTR: <b>${esc(o.payment.utr)}</b></span><span class="muted">${dateLabel(o.deliveryDate)}</span></div>
+          <span>UTR: <b>${o.payment.utr ? esc(o.payment.utr) : "not given"}</b></span>${proofImg(o)}<span class="muted">${dateLabel(o.deliveryDate)}</span></div>
         <div class="ctl"><button class="btn sm green" data-act="refunded" data-id="${o.id}">Refunded ✓</button>
           <button class="btn sm ghost" data-act="void" data-id="${o.id}">Money never arrived, no refund needed</button></div>
       </div>`).join("") : '<div class="box center">No refunds due 🎉</div>'}
       <div class="muted small mt-s">Cancelled orders that were prepaid by UPI show up here. Send the money back from your UPI app, then mark it here.</div>`;
+  }
+
+  // ------------------------------------------------------------ CSV download (orders of the selected date, as of now)
+  function downloadCsv() {
+    const list = [...A.orders].sort((x, y) => createdMs(x) - createdMs(y));
+    if (!list.length) return toast("No orders for this date");
+    const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+    const head = ["Order no", "Status", "Delivery date", "Slot", "Customer", "Phone", "Address", "Items", "Delivery charge", "Total", "Payment method", "Payment status", "UTR", "Screenshot given", "Remarks", "Cancel reason", "Delivery partner", "Ordered at"];
+    const rows = list.map((o) => {
+      const a = o.address || {};
+      const p = o.payment || {};
+      return [U.shortId(o.id), STATUS[o.status] || o.status, o.deliveryDate, o.deliverySlot, o.customerName, o.phone,
+        [a.room, a.area, a.landmark].filter(Boolean).join(", "),
+        (o.items || []).map((i) => `${i.nameEn || i.nameBn} ${gramsLabel(i.grams)} = ${i.amount}`).join("; "),
+        o.deliveryCharge, o.total, PAY_METHOD[p.method] || p.method, p.status, p.utr || "", p.proof ? "Yes" : "",
+        o.remarks || "", o.cancelReason ? CANCEL_REASON_EN[o.cancelReason] || o.cancelReason : "", o.deliveryPartnerName || "", timeLabel(createdMs(o))].map(q).join(",");
+    });
+    const blob = new Blob(["\ufeff" + [head.map(q).join(","), ...rows].join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `taajify-orders-${A.date}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+  }
+
+  // ------------------------------------------------------------ categories tab
+  function categoriesTab() {
+    const st = A.settings.catStatus || {};
+    return `<h3 style="margin:10px 0">Categories</h3>
+      ${Object.entries(CATEGORIES).map(([k, l]) => {
+        const soon = st[k] === "soon";
+        const n = A.fish.filter((f) => (f.category || "fish") === k).length;
+        return `<div class="box row between wrap">
+          <div><b>${l}</b><div class="muted small">${n} item(s)</div></div>
+          <div class="seg">
+            <button class="chip ${soon ? "" : "on"}" data-act="catstat" data-k="${k}" data-v="live">Order live</button>
+            <button class="chip ${soon ? "on" : ""}" data-act="catstat" data-k="${k}" data-v="soon">Coming soon</button>
+          </div></div>`;
+      }).join("")}
+      <div class="muted small mt-s">Order live: customers can add the items to the cart. Coming soon: every item of that category shows a grey "Coming soon" button.</div>`;
   }
 
   // ------------------------------------------------------------ cancelled tab
@@ -447,7 +491,7 @@ function initAdmin() {
       remarks: o.remarks || "", collect: U.collectAmount(o), updatedAt: serverTimestamp()
     };
   }
-  const find = (id) => A.orders.find((o) => o.id === id) || A.cancelled.find((o) => o.id === id);
+  const find = (id) => A.orders.find((o) => o.id === id) || A.cancelled.find((o) => o.id === id) || A.future.find((o) => o.id === id);
 
   async function setStatus(id, status) {
     const o = find(id);
@@ -568,6 +612,20 @@ function initAdmin() {
       case "void":
         if (confirm("Mark as no refund needed?")) updateDoc(doc(db, "orders", d.id), { "payment.status": "void" }).catch(() => toast("Could not save"));
         break;
+      case "csv": downloadCsv(); break;
+      case "catstat":
+        setDoc(doc(db, "settings", "app"), { catStatus: { [d.k]: d.v } }, { merge: true }).catch(() => toast("Could not save"));
+        break;
+      case "proof": {
+        const o = find(d.id);
+        if (!o?.payment?.proof) break;
+        const ov = document.createElement("div");
+        ov.className = "overlay";
+        ov.innerHTML = `<div class="sheet" style="text-align:center"><img src="${esc(o.payment.proof)}" style="max-width:100%;max-height:75vh" alt=""><div class="mt"><button class="btn ghost">Close</button></div></div>`;
+        ov.addEventListener("click", () => ov.remove());
+        document.body.appendChild(ov);
+        break;
+      }
       case "settings-save": saveSettings(); break;
       case "center-here":
         if (!navigator.geolocation) return toast("Location not supported");
