@@ -74,6 +74,9 @@ function subscribe(user) {
   }, (e) => { console.error(e); S.fishLoaded = true; refresh(); }));
   S.unsubs.push(onSnapshot(doc(db, "settings", "app"), (s) => {
     S.settings = { ...U.DEFAULT_SETTINGS, ...(s.exists() ? s.data() : {}) };
+    const top = /^#[0-9a-fA-F]{6}$/.test(S.settings.themeTop || "") ? S.settings.themeTop : "";
+    if (top) document.documentElement.style.setProperty("--bg-top", top);
+    else document.documentElement.style.removeProperty("--bg-top");
     refresh();
   }, onErr));
   S.unsubs.push(onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), (snap) => {
