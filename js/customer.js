@@ -31,6 +31,7 @@ function saveCart() {
 const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a-pw") });
 const val = (id) => (document.getElementById(id)?.value ?? "");
 const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || String(a.nameBn).localeCompare(String(b.nameBn));
+document.body.classList.add("cust");
 const catOf = (f) => f.category || "fish";
 const catSoon = (f) => S.settings.catStatus?.[catOf(f)] === "soon";
 const catIcon = { fish: "🐟", chicken: "🍗", meat: "🐐", veg: "🥬" };
@@ -144,7 +145,12 @@ function loginHtml() {
       <label class="f">${t("login.phone")}</label>
       <input id="a-phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" placeholder="${t("login.phoneHint")}" value="${esc(d.phone || "")}" required>
       <label class="f">${t("login.pw")}</label>
-      <input id="a-pw" type="password" minlength="6" autocomplete="${su ? "new-password" : "current-password"}" value="${esc(d.pw || "")}" required>
+      <div class="pwwrap">
+        <input id="a-pw" type="password" minlength="6" autocomplete="${su ? "new-password" : "current-password"}" placeholder="${su ? t("login.pwNew") : t("login.pw")}" value="${esc(d.pw || "")}" required>
+        <button type="button" class="eye" data-act="pwtoggle" aria-label="${t("login.showPw")}">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/><line class="slash" x1="3" y1="3" x2="21" y2="21"/></svg>
+        </button>
+      </div>
       <div id="auth-msg"></div>
       <button class="btn block mt" type="submit">${su ? t("login.create") : t("login.login")}</button>
     </form>
@@ -187,6 +193,7 @@ function homeHtml() {
   return `<div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify">
       <div class="hi">${t("hello")}${first ? `,<br><b>${esc(first)}</b>` : ""}</div></div>
     <div id="notices">${noticesHtml()}</div>
+    <div id="hbanner">${bannerHtml()}</div>
     <div class="searchwrap">
       <input id="q" type="search" placeholder="${t("search.ph")}" autocomplete="off" value="${esc(S.search)}">
       <div id="suggest" class="suggest hidden"></div>
@@ -195,6 +202,27 @@ function homeHtml() {
     <div id="cats" class="cats"></div>
     <div id="grid" class="grid"></div>`;
 }
+
+function bannerHtml() {
+  const imgs = (S.settings.banners || []).filter(Boolean).slice(0, 3);
+  if (!imgs.length) return "";
+  return `<div class="hb"><div class="hbs" id="hbs">${imgs.map((x) => `<img src="${esc(x)}" alt="">`).join("")}</div>
+    ${imgs.length > 1 ? `<div class="hbd" id="hbd">${imgs.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : ""}</div>`;
+}
+// Slide the home banner every 3 seconds; keep the dots in sync when the customer swipes.
+setInterval(() => {
+  const el = document.getElementById("hbs");
+  if (!el || el.children.length < 2 || document.hidden) return;
+  const w = el.clientWidth || 1;
+  const i = (Math.round(el.scrollLeft / w) + 1) % el.children.length;
+  el.scrollTo({ left: i * w, behavior: "smooth" });
+}, 3000);
+document.addEventListener("scroll", (e) => {
+  const el = e.target;
+  if (!el || el.id !== "hbs") return;
+  const i = Math.round(el.scrollLeft / (el.clientWidth || 1));
+  document.querySelectorAll("#hbd i").forEach((d, n) => d.classList.toggle("on", n === i));
+}, true);
 
 function noticesHtml() {
   return (S.settings.bookingOpen === false ? `<div class="banner err">${t("closed")}</div>` : "") + closedBanner();
@@ -213,6 +241,15 @@ function closedBanner() {
 function updateHome() {
   const nEl = document.getElementById("notices");
   if (nEl) nEl.innerHTML = noticesHtml();
+  const bEl = document.getElementById("hbanner");
+  if (bEl) {
+    const nh = bannerHtml();
+    // Only swap when the photos changed, so the slider does not jump back to the first photo on every update.
+    if (bEl.dataset.sig !== (S.settings.banners || []).join("|").length + ":" + nh.length) {
+      bEl.innerHTML = nh;
+      bEl.dataset.sig = (S.settings.banners || []).join("|").length + ":" + nh.length;
+    }
+  }
   const catsEl = document.getElementById("cats");
   if (catsEl) {
     catsEl.innerHTML = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])]
@@ -309,7 +346,8 @@ function openSheet(fishId) {
   const f = S.fish.find((x) => x.id === fishId);
   if (!f || f.available === false || catSoon(f)) return;
   const cur = S.cart.find((c) => c.fishId === fishId);
-  S.sheet = { fishId, grams: cur ? cur.grams : 500, editing: !!cur };
+  const opts = U.qtyOptions(f);
+  S.sheet = { fishId, grams: cur ? cur.grams : opts.includes(500) ? 500 : opts[0], editing: !!cur };
   drawSheet();
 }
 
@@ -323,7 +361,7 @@ function drawSheet() {
     <div class="hd">${U.fishImages(f)[0] ? `<img src="${esc(U.fishImages(f)[0])}" alt="">` : ""}
       <div><b>${esc(U.fishTitle(f))}</b><div class="muted small">${rs(f.pricePerKg)} ${t("perKg")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div></div>
     <div class="muted small">${t("sheet.q")}</div>
-    <div class="chips mt-s">${U.QTY_OPTIONS.map((g) =>
+    <div class="chips mt-s">${[...new Set([...U.qtyOptions(f), S.sheet.grams])].sort((a, b) => a - b).map((g) =>
       `<button class="chip ${S.sheet.grams === g ? "on" : ""}" data-act="qty" data-g="${g}">${gramsLabel(g)}</button>`).join("")}</div>
     <div class="row between mt"><span class="muted">${t("sheet.price")}</span><span class="big">${rs(U.lineAmount(f.pricePerKg, S.sheet.grams))}</span></div>
     <div class="row mt">
@@ -774,6 +812,14 @@ document.addEventListener("click", (e) => {
     case "cat": S.cat = d.v; updateHome(); break;
     case "open": openProduct(d.id); break;
     case "back": closeProduct(); break;
+    case "pwtoggle": {
+      const inp = document.getElementById("a-pw");
+      if (!inp) break;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      el.classList.toggle("on", show);
+      break;
+    }
     case "proof-clear": S.checkout.proof = ""; render(); break;
     case "pick": {
       const f = S.fish.find((x) => x.id === d.id);

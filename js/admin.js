@@ -47,8 +47,23 @@ function initAdmin() {
     tab: "orders", date: defaultDate(),
     orders: [], fish: [], settings: { ...U.DEFAULT_SETTINGS }, partners: [], cancelled: [],
     dirty: false, orderUnsub: null, unsubs: [],
-    future: [], futureFrom: U.addDays(U.istDate(1), 1), futureUnsub: null, formImgs: []
+    future: [], futureFrom: U.addDays(U.istDate(1), 1), futureUnsub: null, formImgs: [],
+    dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish"
   };
+
+  // "New" badges: ids the admin has already seen are remembered in this browser.
+  const seenMem = {};
+  const getSeen = (k) => {
+    if (k in seenMem) return seenMem[k];
+    let v = null;
+    try { v = JSON.parse(localStorage.getItem("taajify_seen_" + k) || "null"); } catch (e) { /* storage unavailable */ }
+    return (seenMem[k] = v ? new Set(v) : null);
+  };
+  const saveSeen = (k, set) => {
+    seenMem[k] = set;
+    try { localStorage.setItem("taajify_seen_" + k, JSON.stringify([...set])); } catch (e) { /* storage unavailable */ }
+  };
+  const initSeen = (k, ids) => { if (getSeen(k) === null) saveSeen(k, new Set(ids)); };
 
   root.className = "app wide";
   root.innerHTML = `
@@ -76,8 +91,22 @@ function initAdmin() {
   }, err));
   A.unsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "==", "cancelled")), (s) => {
     A.cancelled = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    initSeen("cancelled", A.cancelled.map((o) => o.id));
     softRender();
   }, err));
+  A.unsubs.push(onSnapshot(query(collection(db, "orders"), where("deliveryDate", "==", U.istDate(0))), (s) => {
+    A.todayOrders = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    initSeen("delivered", A.todayOrders.filter((o) => o.status === "delivered").map((o) => o.id));
+    softRender();
+  }, err));
+  function subDelivered() {
+    if (A.delUnsub) A.delUnsub();
+    A.delUnsub = onSnapshot(query(collection(db, "orders"), where("deliveryDate", "==", A.dDate)), (s) => {
+      A.delivered = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+      softRender();
+    }, err);
+  }
+  subDelivered();
   function subOrders() {
     if (A.orderUnsub) A.orderUnsub();
     A.orderUnsub = onSnapshot(query(collection(db, "orders"), where("deliveryDate", "==", A.date)), (s) => {
@@ -103,10 +132,18 @@ function initAdmin() {
   function render() {
     A.dirty = false;
     const rc = refundList().length;
-    const tabs = [["orders", "Orders"], ["future", "Future bookings"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["categories", "Categories"], ["settings", "Settings"]];
-    $tabs.innerHTML = tabs.map(([k, l]) =>
-      `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${k === "refunds" && rc ? `<span class="cnt">${rc}</span>` : ""}</button>`).join("");
-    $content.innerHTML = { orders: ordersTab, future: futureTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, categories: categoriesTab, settings: settingsTab }[A.tab]();
+    const cancelledIds = A.cancelled.map((o) => o.id);
+    const deliveredIds = A.todayOrders.filter((o) => o.status === "delivered").map((o) => o.id);
+    if (A.tab === "cancelled") saveSeen("cancelled", new Set([...(getSeen("cancelled") || []), ...cancelledIds]));
+    if (A.tab === "delivered") saveSeen("delivered", new Set([...(getSeen("delivered") || []), ...deliveredIds]));
+    const unseen = (k, ids) => { const s = getSeen(k); return s ? ids.filter((id) => !s.has(id)).length : 0; };
+    const badge = { refunds: [rc, ""], cancelled: [unseen("cancelled", cancelledIds), ""], delivered: [unseen("delivered", deliveredIds), " green"] };
+    const tabs = [["orders", "Current orders"], ["future", "Future orders"], ["delivered", "Delivered"], ["market", "Market list"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["categories", "Categories"], ["settings", "Settings"]];
+    $tabs.innerHTML = tabs.map(([k, l]) => {
+      const b = badge[k];
+      return `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${b && b[0] ? `<span class="cnt${b[1]}">${b[0]}</span>` : ""}</button>`;
+    }).join("");
+    $content.innerHTML = { orders: ordersTab, future: futureTab, delivered: deliveredTab, market: marketTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, categories: categoriesTab, settings: settingsTab }[A.tab]();
   }
   // Data snapshots must never swap the DOM while the user is typing or in the middle of a tap.
   let pointerDown = false;
@@ -131,13 +168,16 @@ function initAdmin() {
     const p = o.payment || {};
     const m = PAY_METHOD[p.method] || p.method || "";
     if (o.status === "cancelled") {
+      if (p.status === "not_received") return `${m} · <span class="badge cancelled">Payment not received</span>`;
       if (p.method !== "upi_now") return m;
       return `${m} · ` + (p.status === "refunded" ? '<span class="badge delivered">Refunded</span>' : p.status === "void" ? '<span class="badge">No refund needed</span>'
         : `<span class="badge warn">Refund due</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}`);
     }
     if (p.status === "paid") return `${m} · <span class="badge delivered">Payment received</span>`;
+    const cash = o.codCollected ? '<span class="badge delivered">Cash collected by delivery partner</span>' : '<span class="badge warn">Cash pending</span>';
+    if (p.status === "not_received") return `${m} · <span class="badge cancelled">Payment not received</span> ${cash}${p.method === "upi_now" ? ` UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}` : ""}`;
     if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>${proofImg(o)}`;
-    return `${m} · ${o.codCollected ? '<span class="badge">Cash collected by partner</span>' : '<span class="badge warn">Cash pending</span>'}`;
+    return `${m} · ${cash}`;
   }
 
   function orderCard(o) {
@@ -146,8 +186,10 @@ function initAdmin() {
     const phone = U.cleanPhone(o.phone);
     const partners = A.partners.filter((p) => p.active !== false);
     const hasCurrent = !o.deliveryPartnerUid || partners.some((p) => p.id === o.deliveryPartnerUid);
-    const paid = o.payment?.status === "paid";
-    return `<div class="ocard ${cancelled ? "cancelled" : ""}">
+    const ps = o.payment?.status;
+    const pstat = ps === "paid" ? "paid" : ps === "not_received" ? "not_received" : "open";
+    const upi = o.payment?.method === "upi_now";
+    return `<div class="ocard ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">
       <div class="hd"><div><b>#${U.shortId(o.id)}</b> · <b>${esc(o.customerName)}</b>
         </div>
         <span class="badge ${cancelled ? "cancelled" : o.status === "delivered" ? "delivered" : ""}">${STATUS[o.status] || o.status}</span></div>
@@ -175,8 +217,12 @@ function initAdmin() {
           ${partners.map((p) => `<option value="${p.id}" ${o.deliveryPartnerUid === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
           ${hasCurrent ? "" : `<option value="${o.deliveryPartnerUid}" selected>${esc(o.deliveryPartnerName || "Disabled partner")}</option>`}
         </select>
-        ${paid ? `<button class="btn sm ghost" data-act="unpaid" data-id="${o.id}">Undo payment</button>`
-               : `<button class="btn sm green" data-act="paid" data-id="${o.id}">Mark paid ✓</button>`}
+        <span class="lbl">Payment status</span>
+        <select data-act="paystat" data-id="${o.id}">
+          <option value="open" ${pstat === "open" ? "selected" : ""}>${upi ? "To verify" : "Pending"}</option>
+          <option value="paid" ${pstat === "paid" ? "selected" : ""}>Paid</option>
+          ${upi ? `<option value="not_received" ${pstat === "not_received" ? "selected" : ""}>Not received</option>` : ""}
+        </select>
       </div>`}
     </div>`;
   }
@@ -188,7 +234,7 @@ function initAdmin() {
     const agg = U.aggregateFish(list);
     const closed = (A.settings.closedDates || []).includes(d);
     const revenue = active.reduce((s, o) => s + o.total, 0);
-    const pendingUpi = active.filter((o) => o.payment?.method === "upi_now" && o.payment?.status !== "paid").length;
+    const pendingUpi = active.filter((o) => o.payment?.method === "upi_now" && o.payment?.status === "submitted").length;
     const placed = active.filter((o) => o.status === "placed").length;
     return `
       <div class="box row wrap">
@@ -216,7 +262,47 @@ function initAdmin() {
         </div>` : ""}
         ${pendingUpi ? `<div class="banner mt-s">${pendingUpi} order(s) with UPI payment still to verify.</div>` : ""}
       </div>
-      ${active.map(orderCard).join("")}`;
+      ${active.filter((o) => o.status !== "delivered").map(orderCard).join("")}`;
+  }
+
+  // ------------------------------------------------------------ delivered tab
+  function deliveredTab() {
+    const ms = (o) => o.deliveredAt?.toMillis?.() ?? createdMs(o);
+    const list = A.delivered.filter((o) => o.status === "delivered").sort((x, y) => ms(y) - ms(x));
+    const kg = list.reduce((s, o) => s + (o.items || []).reduce((n, i) => n + i.grams, 0), 0);
+    return `<div class="box row wrap">
+        <button class="btn sm ghost" data-act="dshift" data-n="-1">◀</button>
+        <input type="date" id="ddate" value="${A.dDate}" style="width:auto">
+        <button class="btn sm ghost" data-act="dshift" data-n="1">▶</button>
+        <button class="btn sm light" data-act="dtoday">Today</button>
+        <button class="btn sm ghost" data-act="csv-del">⬇ Download CSV</button>
+        <span class="grow"></span><b>${dateLabel(A.dDate)}</b></div>
+      <div class="muted small mt-s">${list.length} delivered · ${gramsLabel(kg)} · ${rs(list.reduce((s, o) => s + o.total, 0))}</div>
+      ${list.length ? list.map(orderCard).join("") : '<div class="box center">No delivered orders for this date</div>'}`;
+  }
+
+  // ------------------------------------------------------------ market list tab (total quantity per item, by category)
+  function marketTab() {
+    const agg = U.aggregateFish(A.orders);
+    const catOf = (r) => (A.fish.find((f) => f.id === r.fishId)?.category) || "fish";
+    const rows = agg.filter((r) => catOf(r) === A.mCat);
+    const total = rows.reduce((s, r) => s + r.grams, 0);
+    return `<div class="box row wrap">
+        <button class="btn sm ghost" data-act="shift" data-n="-1">◀</button>
+        <input type="date" id="date" value="${A.date}" style="width:auto">
+        <button class="btn sm ghost" data-act="shift" data-n="1">▶</button>
+        <button class="btn sm light" data-act="today" data-n="0">Today</button>
+        <button class="btn sm light" data-act="today" data-n="1">Tomorrow</button>
+        <span class="grow"></span><b>${dateLabel(A.date)}</b></div>
+      <div class="chips mt-s">${Object.entries(CATEGORIES).map(([k, l]) =>
+        `<button class="chip ${A.mCat === k ? "on" : ""}" data-act="mcat" data-v="${k}">${l}</button>`).join("")}</div>
+      <div class="box">
+        ${rows.length ? `<table class="t"><tr><th>Item</th><th class="num">Total</th></tr>
+          ${rows.map((r) => `<tr><td><b>${esc(r.nameBn)}</b> <span class="muted">${esc(r.nameEn || "")}</span></td><td class="num"><b>${gramsLabel(r.grams)}</b></td></tr>`).join("")}
+          <tr><td><b>All ${CATEGORIES[A.mCat]}</b></td><td class="num"><b>${gramsLabel(total)}</b></td></tr></table>`
+          : `<div class="muted">No ${CATEGORIES[A.mCat].toLowerCase()} ordered for this date.</div>`}
+      </div>
+      <div class="muted small">Cancelled orders are not counted.</div>`;
   }
 
   // ------------------------------------------------------------ future bookings tab
@@ -272,6 +358,8 @@ function initAdmin() {
       <div class="row"><div class="grow"><label class="f">Price (₹ / kg) *</label><input id="f-price" type="number" inputmode="decimal" min="1" value="${f?.pricePerKg ?? ""}"></div>
         <div class="grow"><label class="f">Category</label><select id="f-cat">${Object.entries(CATEGORIES).map(([k, l]) =>
           `<option value="${k}" ${(f?.category || "fish") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+      <label class="f">Minimum order (customers can buy from this quantity)</label>
+      <select id="f-min">${U.MIN_OPTIONS.map((g) => `<option value="${g}" ${(f?.minGrams || 250) === g ? "selected" : ""}>${gramsLabel(g)}</option>`).join("")}</select>
       <label class="f">Size note (optional, e.g. ~1.2 kg+)</label><input id="f-note" type="text" value="${esc(f?.sizeNote || "")}">
       <label class="f">Other search names (optional, comma separated)</label><input id="f-alias" type="text" value="${esc((f?.aliases || []).join(", "))}">
       <label class="f">Display order (smaller first)</label><input id="f-order" type="number" value="${f?.order ?? (A.fish.length + 1)}">
@@ -305,7 +393,7 @@ function initAdmin() {
     if (images.join("").length > 900000) return toast("Images are too large, use smaller ones");
     const data = {
       nameBn, nameEn: g("#f-en").value.trim(), pricePerKg: price, category: g("#f-cat").value,
-      sizeNote: g("#f-note").value.trim(),
+      sizeNote: g("#f-note").value.trim(), minGrams: Number(g("#f-min").value) || 250,
       aliases: g("#f-alias").value.split(",").map((s) => s.trim()).filter(Boolean),
       order: Number(g("#f-order").value) || 999, images, image: images[0] || ""
     };
@@ -388,8 +476,8 @@ function initAdmin() {
   }
 
   // ------------------------------------------------------------ CSV download (orders of the selected date, as of now)
-  function downloadCsv() {
-    const list = [...A.orders].sort((x, y) => createdMs(x) - createdMs(y));
+  function downloadCsv(src, date) {
+    const list = [...src].sort((x, y) => createdMs(x) - createdMs(y));
     if (!list.length) return toast("No orders for this date");
     const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
     const head = ["Order no", "Status", "Delivery date", "Slot", "Customer", "Phone", "Address", "Items", "Delivery charge", "Total", "Payment method", "Payment status", "UTR", "Screenshot given", "Remarks", "Cancel reason", "Delivery partner", "Ordered at"];
@@ -399,13 +487,13 @@ function initAdmin() {
       return [U.shortId(o.id), STATUS[o.status] || o.status, o.deliveryDate, o.deliverySlot, o.customerName, o.phone,
         [a.room, a.area, a.landmark].filter(Boolean).join(", "),
         (o.items || []).map((i) => `${i.nameEn || i.nameBn} ${gramsLabel(i.grams)} = ${i.amount}`).join("; "),
-        o.deliveryCharge, o.total, PAY_METHOD[p.method] || p.method, p.status, p.utr || "", p.proof ? "Yes" : "",
+        o.deliveryCharge, o.total, PAY_METHOD[p.method] || p.method, p.status === "not_received" ? "Not received" : p.status, p.utr || "", p.proof ? "Yes" : "",
         o.remarks || "", o.cancelReason ? CANCEL_REASON_EN[o.cancelReason] || o.cancelReason : "", o.deliveryPartnerName || "", timeLabel(createdMs(o))].map(q).join(",");
     });
     const blob = new Blob(["\ufeff" + [head.map(q).join(","), ...rows].join("\r\n")], { type: "text/csv;charset=utf-8" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `taajify-orders-${A.date}.csv`;
+    link.download = `taajify-orders-${date}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -454,6 +542,12 @@ function initAdmin() {
           <div class="grow"><label class="f">Centre longitude</label><input id="s-lng" type="number" step="any" value="${s.centerLng}"></div></div>
         <button class="btn sm ghost mt-s" data-act="center-here">📍 Set centre from my current location</button>
         <button class="btn green block mt" data-act="settings-save">Save</button></div>
+      <div class="box"><h3>Home banner photos</h3>
+        <div class="muted small">Up to 3 photos. They slide on the customer home page above the search box. No photo = no banner. A wide photo (about 16:7) looks best.</div>
+        ${[0, 1, 2].map((n) => { const im = (s.banners || [])[n] || ""; return `<div class="photoslot">
+          ${im ? `<img class="thumb" style="width:120px;height:52px" src="${esc(im)}" alt="">` : '<div class="thumb" style="width:120px;height:52px"></div>'}
+          <div><input id="bn-${n}" type="file" accept="image/*" style="width:96px;font-size:11px">
+          ${im ? `<button type="button" class="btn sm ghost" data-act="banner-clear" data-n="${n}">Remove</button>` : ""}</div></div>`; }).join("")}</div>
       <div class="box"><h3>Closed dates</h3>
         <div class="muted small">Customers cannot book for these dates.</div>
         <div class="row mt-s"><input type="date" id="s-closed" min="${U.istDate(1)}" style="width:auto"><button class="btn sm" data-act="closed-add">Add</button></div>
@@ -476,6 +570,16 @@ function initAdmin() {
     try { await setDoc(doc(db, "settings", "app"), data, { merge: true }); toast("Settings saved"); }
     catch (e) { console.error(e); toast("Could not save"); }
   }
+  async function saveBanner(n, url) {
+    const arr = [...(A.settings.banners || []), "", "", ""].slice(0, 3);
+    arr[n] = url;
+    if (arr.join("").length > 800000) return toast("Photos are too large, use smaller ones");
+    try { await setDoc(doc(db, "settings", "app"), { banners: arr }, { merge: true }); toast("Banner saved"); }
+    catch (e) { console.error(e); toast("Could not save"); }
+  }
+  async function addBanner(n, file) {
+    try { saveBanner(n, await U.resizeImage(file, 1000, 0.75)); } catch (e) { toast("Could not read the image"); }
+  }
   async function setClosedDates(list) {
     try { await setDoc(doc(db, "settings", "app"), { closedDates: list }, { merge: true }); }
     catch (e) { console.error(e); toast("Could not save"); }
@@ -491,7 +595,7 @@ function initAdmin() {
       remarks: o.remarks || "", collect: U.collectAmount(o), updatedAt: serverTimestamp()
     };
   }
-  const find = (id) => A.orders.find((o) => o.id === id) || A.cancelled.find((o) => o.id === id) || A.future.find((o) => o.id === id);
+  const find = (id) => A.delivered.find((o) => o.id === id) || A.todayOrders.find((o) => o.id === id) || A.orders.find((o) => o.id === id) || A.cancelled.find((o) => o.id === id) || A.future.find((o) => o.id === id);
 
   async function setStatus(id, status) {
     const o = find(id);
@@ -507,10 +611,10 @@ function initAdmin() {
     } catch (e) { console.error(e); toast("Status was not changed"); render(); }
   }
 
-  async function setPaid(id, paid) {
+  async function setPayStatus(id, v) {
     const o = find(id);
     if (!o) return;
-    const status = paid ? "paid" : (o.payment?.method === "upi_now" ? "submitted" : "pending");
+    const status = v === "paid" ? "paid" : v === "not_received" ? "not_received" : (o.payment?.method === "upi_now" ? "submitted" : "pending");
     try {
       const b = writeBatch(db);
       b.update(doc(db, "orders", id), { "payment.status": status });
@@ -572,7 +676,7 @@ function initAdmin() {
     if (!t || t.tagName === "SELECT" || t.tagName === "INPUT") return;
     const d = t.dataset;
     switch (d.act) {
-      case "tab": A.tab = d.v; if (d.v === "future") subFuture(); render(); break;
+      case "tab": A.tab = d.v; if (d.v === "future") subFuture(); if (d.v === "delivered") subDelivered(); render(); break;
       case "shift": setDate(shiftDate(Number(d.n))); break;
       case "today": setDate(U.istDate(Number(d.n))); break;
       case "toggle-date": {
@@ -582,8 +686,6 @@ function initAdmin() {
       }
       case "copy-list": copyList(); break;
       case "bulk-market": bulkMarket(); break;
-      case "paid": setPaid(d.id, true); break;
-      case "unpaid": setPaid(d.id, false); break;
       case "fish-seed": seedFish(); break;
       case "fish-new": openFishForm(null); break;
       case "fish-edit": openFishForm(d.id); break;
@@ -612,7 +714,12 @@ function initAdmin() {
       case "void":
         if (confirm("Mark as no refund needed?")) updateDoc(doc(db, "orders", d.id), { "payment.status": "void" }).catch(() => toast("Could not save"));
         break;
-      case "csv": downloadCsv(); break;
+      case "csv": downloadCsv(A.orders, A.date); break;
+      case "csv-del": downloadCsv(A.delivered.filter((o) => o.status === "delivered"), A.dDate); break;
+      case "dshift": A.dDate = U.addDays(A.dDate, Number(d.n)); subDelivered(); render(); break;
+      case "dtoday": A.dDate = U.istDate(0); subDelivered(); render(); break;
+      case "mcat": A.mCat = d.v; render(); break;
+      case "banner-clear": saveBanner(Number(d.n), ""); break;
       case "catstat":
         setDoc(doc(db, "settings", "app"), { catStatus: { [d.k]: d.v } }, { merge: true }).catch(() => toast("Could not save"));
         break;
@@ -648,9 +755,12 @@ function initAdmin() {
   function onChange(e) {
     const t = e.target;
     if (t.id === "date" && t.value) { setDate(t.value); return; }
+    if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
+    if (t.id && t.id.startsWith("bn-") && t.files && t.files[0]) { addBanner(Number(t.id.slice(3)), t.files[0]); return; }
     if (t.id === "fdate" && t.value) { A.futureFrom = t.value; subFuture(); render(); return; }
     const d = t.dataset || {};
     if (d.act === "status") setStatus(d.id, t.value);
+    else if (d.act === "paystat") setPayStatus(d.id, t.value);
     else if (d.act === "assign") assign(d.id, t.value);
     else if (d.act === "price") {
       const n = Number(t.value);
@@ -675,6 +785,7 @@ function initAdmin() {
     A.unsubs.forEach((u) => u());
     if (A.orderUnsub) A.orderUnsub();
     if (A.futureUnsub) A.futureUnsub();
+    if (A.delUnsub) A.delUnsub();
     document.removeEventListener("click", onClick);
     document.removeEventListener("change", onChange);
     document.removeEventListener("submit", onSubmit);

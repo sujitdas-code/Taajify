@@ -13,6 +13,14 @@ export const SLOTS = ["7:00 – 8:00 AM", "8:00 – 9:00 AM", "9:00 – 10:00 AM
 export const CANCEL_REASONS = ["mistake", "mind", "wrong", "other"];
 export const CANCEL_REASON_EN = { mistake: "Ordered by mistake", mind: "Changed my mind", wrong: "Wrong date or slot", other: "Other" };
 export const MAX_PHOTOS = 3;
+export const MIN_OPTIONS = [250, 500, 1000];
+// Quantity choices shown to the customer: 4 options starting at the item's minimum.
+export function qtyOptions(f) {
+  const min = MIN_OPTIONS.includes(Number(f?.minGrams)) ? Number(f.minGrams) : 250;
+  const step = min === 1000 ? 500 : 250;
+  const first = [min, min + step, min + 2 * step];
+  return min === 500 ? [500, 750, 1000, 1500] : [...first, min + 3 * step];
+}
 export const BOOKING_DAYS = 90;
 export const CATEGORIES = { fish: "মাছ", chicken: "মুরগি", meat: "মাটন", veg: "সবজি" };
 export const CAT_ORDER = ["fish", "chicken", "meat", "veg"]; // "meat" is shown as Mutton
@@ -140,8 +148,9 @@ export function orderTotals(lines, deliveryCharge) {
 }
 // Cash the delivery partner has to collect (0 when the customer already paid online).
 export function collectAmount(o) {
-  const m = o.payment?.method;
-  return (m === "cod" || m === "upi_delivery") && o.payment?.status !== "paid" ? o.total : 0;
+  const p = o.payment || {};
+  if (p.status === "paid") return 0;
+  return p.method === "cod" || p.method === "upi_delivery" || p.status === "not_received" ? o.total : 0;
 }
 export function aggregateFish(orders) {
   const map = new Map();
