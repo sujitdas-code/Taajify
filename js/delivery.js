@@ -16,7 +16,7 @@ const TX = {
   bn: {
     title: "ডেলিভারি লগ ইন", logout: "লগ আউট", confirmLogout: "লগ আউট করবেন?", loadFail: "তালিকা লোড করা যায়নি",
     cancelledByCustomer: "কাস্টমার ক্যান্সেল করেছে", collect: "টাকা নিতে হবে:", paid: "পেমেন্ট হয়ে গেছে, টাকা নেওয়ার দরকার নেই",
-    openMap: "📍 ম্যাপ খুলুন", call: "📞 ফোন করুন", go: "🛵 বেরিয়ে পড়েছি", done: "✓ পৌঁছে দিয়েছি", remarks: "কাস্টমারের মন্তব্য:",
+    verify: "অ্যাডমিনের যাচাই বাকি", tabCur: "আজকের অর্ডার", tabOther: "অন্য তারিখ", pickDate: "তারিখ বাছুন", openMap: "📍 ম্যাপ খুলুন", call: "📞 ফোন করুন", go: "🛵 বেরিয়ে পড়েছি", done: "✓ পৌঁছে দিয়েছি", remarks: "কাস্টমারের মন্তব্য:",
     pending: "ডেলিভারি বাকি", none: "এখন কোনো ডেলিভারি নেই", cancelled: "ক্যান্সেল", finished: "পৌঁছে দেওয়া হয়েছে",
     gotMoney: "{amount} টাকা নিয়েছেন?", doneToast: "ডেলিভারি সম্পন্ন", goToast: "ঠিক আছে, বেরিয়ে পড়ুন", saveFail: "সেভ হয়নি, আবার চেষ্টা করুন",
     kg: "কেজি", g: "গ্রাম",
@@ -27,7 +27,7 @@ const TX = {
   en: {
     title: "Delivery login", logout: "Log out", confirmLogout: "Log out?", loadFail: "Could not load the list",
     cancelledByCustomer: "Cancelled by the customer", collect: "Collect cash:", paid: "Already paid, no cash to collect",
-    remarks: "Customer remarks:", openMap: "📍 Open map", call: "📞 Call", go: "🛵 On my way", done: "✓ Delivered",
+    remarks: "Customer remarks:", verify: "Verification pending by admin", tabCur: "Current orders", tabOther: "Other date", pickDate: "Pick a date", openMap: "📍 Open map", call: "📞 Call", go: "🛵 On my way", done: "✓ Delivered",
     pending: "Pending deliveries", none: "No deliveries right now", cancelled: "Cancelled", finished: "Delivered",
     gotMoney: "Did you collect {amount}?", doneToast: "Delivery completed", goToast: "OK, you can leave now", saveFail: "Could not save, try again",
     kg: "kg", g: "g",
@@ -50,12 +50,13 @@ const langChips = () => `<div class="chips" style="justify-content:center;margin
 startGate({ root, role: "delivery", title: T().title, onReady: initDelivery, lang: () => lang });
 
 function initDelivery(user, role) {
-  const D = { items: [], busy: false };
+  const D = { items: [], busy: false, tab: "cur", other: U.istDate(1) };
   root.className = "app";
   root.innerHTML = `
     <div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify">
       <div class="row"><span class="muted small">${esc(role.name || "")}</span><button class="btn sm ghost" id="logout">${T().logout}</button></div></div>
     ${langChips()}
+    <div class="chips mt-s" id="dtabs"></div>
     <div id="list"></div>`;
   document.getElementById("logout").onclick = () => { if (confirm(T().confirmLogout)) signOut(auth); };
   const $list = document.getElementById("list");
@@ -83,7 +84,8 @@ function initDelivery(user, role) {
         `<div class="line"><span>${esc(U.fishTitle(i))}</span><b>${gramsLabel(i.grams)}</b></div>`).join("")}</div>
       ${o.remarks ? `<div class="banner mt-s">📝 <b>${T().remarks}</b> ${esc(o.remarks)}</div>` : ""}
       ${cancelled ? `<div class="banner err">${T().cancelledByCustomer}</div>`
-        : collect > 0 ? `<div class="banner">${T().collect} <b>${rs(collect)}</b></div>`
+        : o.payState === "verify" ? `<div class="banner">⏳ ${T().verify}</div>`
+        : collect > 0 ? `<div class="banner err">${T().collect} <b>${rs(collect)}</b></div>`
         : `<div class="banner ok">${T().paid}</div>`}
       <div class="row wrap mt-s">
         <a class="btn sm" target="_blank" rel="noopener" href="${esc(U.mapsRoute(a))}">${T().openMap}</a>
@@ -96,11 +98,19 @@ function initDelivery(user, role) {
   }
 
   function render() {
+    root.querySelector("#dtabs").innerHTML = [["cur", T().tabCur], ["other", T().tabOther]].map(([k, l]) =>
+      `<button class="chip ${D.tab === k ? "on" : ""}" data-act="dtab" data-v="${k}">${l}</button>`).join("");
+    if (D.tab === "other") {
+      const list = D.items.filter((o) => o.deliveryDate === D.other).sort(byTime);
+      $list.innerHTML = `<div class="box row wrap"><b>${T().pickDate}</b><input type="date" id="odate" value="${D.other}" style="width:auto"></div>
+        ${list.length ? list.map(card).join("") : `<div class="box center">${T().none}</div>`}`;
+      return;
+    }
     const today = U.istDate(0);
     const yesterday = U.istDate(-1);
-    const upcoming = D.items.filter((o) => o.status !== "delivered" && o.status !== "cancelled" && o.deliveryDate >= yesterday).sort(byTime);
-    const finished = D.items.filter((o) => o.status === "delivered" && o.deliveryDate >= yesterday).sort(byTime).reverse();
-    const cancelled = D.items.filter((o) => o.status === "cancelled" && o.deliveryDate >= today).sort(byTime);
+    const upcoming = D.items.filter((o) => o.status !== "delivered" && o.status !== "cancelled" && o.deliveryDate <= today && o.deliveryDate >= yesterday).sort(byTime);
+    const finished = D.items.filter((o) => o.status === "delivered" && o.deliveryDate === today).sort(byTime).reverse();
+    const cancelled = D.items.filter((o) => o.status === "cancelled" && o.deliveryDate === today).sort(byTime);
     $list.innerHTML = `
       <h3 style="margin:10px 0 0">${T().pending} (${upcoming.length})</h3>
       ${upcoming.length ? upcoming.map(card).join("") : `<div class="box center">${T().none}</div>`}
@@ -140,12 +150,15 @@ function initDelivery(user, role) {
       root.querySelector(".topbar button#logout").textContent = T().logout;
       root.querySelector(".chips").outerHTML = langChips();
       render();
-    } else if (t.dataset.act === "go") update(t.dataset.id, "out_for_delivery");
+    } else if (t.dataset.act === "dtab") { D.tab = t.dataset.v; render(); }
+    else if (t.dataset.act === "go") update(t.dataset.id, "out_for_delivery");
     else if (t.dataset.act === "done") update(t.dataset.id, "delivered");
   }
   document.addEventListener("click", onClick);
+  const onChange = (e) => { if (e.target.id === "odate" && e.target.value) { D.other = e.target.value; render(); } };
+  document.addEventListener("change", onChange);
   U.registerSW();
   render();
 
-  return () => { unsub(); document.removeEventListener("click", onClick); };
+  return () => { unsub(); document.removeEventListener("click", onClick); document.removeEventListener("change", onChange); };
 }

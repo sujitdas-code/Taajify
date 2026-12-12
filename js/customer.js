@@ -1,7 +1,7 @@
 // Customer app: login, browse + search, cart, checkout, order history, cancel, rating.
 import {
   auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
-  collection, doc, getDoc, setDoc, addDoc, updateDoc, onSnapshot, query, where, writeBatch, serverTimestamp
+  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, onSnapshot, query, where, writeBatch, serverTimestamp
 } from "./fb.js";
 import * as U from "./util.js";
 import { t, LANGS, getLang, setLang, gramsLabel, dateLabel, dayMonth, authErrorText } from "./i18n.js";
@@ -213,13 +213,19 @@ function bannerHtml() {
     ${imgs.length > 1 ? `<div class="hbd" id="hbd">${imgs.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : ""}</div>`;
 }
 // Slide the home banner every 3 seconds; keep the dots in sync when the customer swipes.
+// While a finger is on the banner it stays put; 3 seconds after release it starts sliding again.
+let bannerHold = false, bannerLast = Date.now();
+const inBanner = (e) => !!(e.target && e.target.closest && e.target.closest("#hbs"));
+["touchstart", "pointerdown", "mousedown"].forEach((ev) => document.addEventListener(ev, (e) => { if (inBanner(e)) bannerHold = true; }, true));
+["touchend", "touchcancel", "pointerup", "pointercancel", "mouseup"].forEach((ev) => document.addEventListener(ev, () => { if (bannerHold) { bannerHold = false; bannerLast = Date.now(); } }, true));
 setInterval(() => {
   const el = document.getElementById("hbs");
-  if (!el || el.children.length < 2 || document.hidden) return;
+  if (!el || el.children.length < 2 || document.hidden || bannerHold || Date.now() - bannerLast < 3000) return;
+  bannerLast = Date.now();
   const w = el.clientWidth || 1;
   const i = (Math.round(el.scrollLeft / w) + 1) % el.children.length;
   el.scrollTo({ left: i * w, behavior: "smooth" });
-}, 3000);
+}, 500);
 document.addEventListener("scroll", (e) => {
   const el = e.target;
   if (!el || el.id !== "hbs") return;
@@ -306,7 +312,27 @@ function drawSuggest() {
 }
 
 // ---- product page
+function loadReviews(id) {
+  S.revs = S.revs || {};
+  if (S.revs[id]) return;
+  S.revs[id] = { loading: true, list: [] };
+  getDocs(query(collection(db, "reviews"), where("fishIds", "array-contains", id))).then((snap) => {
+    const list = snap.docs.map((d) => d.data()).sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)).slice(0, 20);
+    S.revs[id] = { loading: false, list };
+    if (S.view === "product" && S.productId === id) render();
+  }).catch((e) => { console.error(e); S.revs[id] = { loading: false, list: [] }; });
+}
+function reviewsHtml(id) {
+  const r = (S.revs || {})[id];
+  if (!r || r.loading) return "";
+  if (!r.list.length) return `<div class="box"><b>${t("rev.title")}</b><div class="muted small mt-s">${t("rev.none")}</div></div>`;
+  const avg = r.list.reduce((s, x) => s + x.rating, 0) / r.list.length;
+  const st = (n) => `<span style="color:#f0a500">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>`;
+  return `<div class="box"><div class="row between"><b>${t("rev.title")}</b><span><b>${avg.toFixed(1)}</b> ${st(Math.round(avg))} <span class="muted small">(${r.list.length})</span></span></div>
+    ${r.list.map((x) => `<div class="mt-s" style="border-top:1px solid var(--line,#e6e6e6);padding-top:8px">${st(x.rating)} <b class="small">${esc(x.name || "")}</b>${x.remark ? `<div class="small">${esc(x.remark)}</div>` : ""}</div>`).join("")}</div>`;
+}
 function openProduct(id) {
+  loadReviews(id);
   if (S.view !== "product") { S.homeY = window.scrollY; history.pushState({ p: 1 }, ""); }
   S.productId = id;
   go("product");
@@ -341,6 +367,7 @@ function productHtml() {
         : out ? `<button class="btn block mt" disabled>${t("out")}</button>`
         : `<button class="btn block mt ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`}
     </div>
+    ${reviewsHtml(f.id)}
     ${similar.length ? `<h3 style="margin:18px 0 0">${t("prod.similar")}</h3><div class="grid">${similar.map(cardHtml).join("")}</div>` : ""}`;
 }
 
@@ -571,21 +598,19 @@ function payText(o) {
     return t("paytxt.refund");
   }
   if (p.status === "paid") return t("paytxt.paid");
+  if (p.status === "not_received") return `<span style="color:var(--danger);font-weight:600">${t("paytxt.notrecv")}</span>`;
   if (p.method === "upi_now") return t("paytxt.verify", { utr: esc(p.utr || "") });
   return `${p.method ? t("pay." + p.method) : ""} · ${t("paytxt.onDelivery")}`;
 }
 
 function rateForm(o) {
-  const v = S.rv[o.id] || (S.rv[o.id] = { r: 0, p: 0, rr: "", pr: "" });
+  const v = S.rv[o.id] || (S.rv[o.id] = { r: 0, rr: "" });
   const row = (k, n) => `<div class="stars">${[1, 2, 3, 4, 5].map((i) =>
     `<button class="${i <= n ? "on" : ""}" data-act="rstar" data-id="${o.id}" data-k="${k}" data-n="${i}">★</button>`).join("")}</div>`;
-  const hasPartner = !!o.deliveryPartnerUid;
   return `<div class="box" style="background:var(--green-soft);border:0">
     <b>${t("rate.ask")}</b>
     <div class="small mt-s">${t("rate.taajify")}</div>${row("r", v.r)}
     <textarea data-rv="rr" data-id="${o.id}" maxlength="300" placeholder="${t("rate.remarks")}">${esc(v.rr)}</textarea>
-    ${hasPartner ? `<div class="small mt-s">${t("rate.partner")}</div>${row("p", v.p)}
-    <textarea data-rv="pr" data-id="${o.id}" maxlength="300" placeholder="${t("rate.remarks")}">${esc(v.pr)}</textarea>` : ""}
     <button class="btn green block mt-s" data-act="rate-submit" data-id="${o.id}">${t("rate.submit")}</button></div>`;
 }
 
@@ -598,8 +623,7 @@ function orderCard(o) {
   const pt = payText(o);
   const stars = (n) => `<span style="color:#f0a500;font-size:18px">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>`;
   const rateBlock = o.status === "delivered" ? (o.rating ? `
-      <div class="mt-s"><div>${t("rate.yours")}: ${stars(o.rating)}</div>${o.ratingRemark ? `<div class="small muted">${esc(o.ratingRemark)}</div>` : ""}
-        ${o.partnerRating ? `<div class="mt-s">${t("rate.partner")}: ${stars(o.partnerRating)}</div>${o.partnerRemark ? `<div class="small muted">${esc(o.partnerRemark)}</div>` : ""}` : ""}</div>`
+      <div class="mt-s"><div>${t("rate.yours")}: ${stars(o.rating)}</div>${o.ratingRemark ? `<div class="small muted">${esc(o.ratingRemark)}</div>` : ""}</div>`
     : rateForm(o)) : "";
   const reasonLine = cancelled && o.cancelReason
     ? `<div class="small mt-s">${t("orders.reason")}: <b>${t("reason." + o.cancelReason)}</b>${o.cancelNote ? " – " + esc(o.cancelNote) : ""}</div>` : "";
@@ -674,15 +698,21 @@ async function cancelOrder() {
 async function submitRating(id) {
   const o = S.orders.find((x) => x.id === id);
   const v = S.rv[id];
-  if (!o || !v || !v.r || (o.deliveryPartnerUid && !v.p)) return toast(t("rate.pick"));
+  if (!o || !v || !v.r) return toast(t("rate.pick"));
   const patch = { rating: v.r };
-  if (v.rr.trim()) patch.ratingRemark = v.rr.trim().slice(0, 300);
-  if (o.deliveryPartnerUid) {
-    patch.partnerRating = v.p;
-    if (v.pr.trim()) patch.partnerRemark = v.pr.trim().slice(0, 300);
-  }
+  const remark = v.rr.trim().slice(0, 300);
+  if (remark) patch.ratingRemark = remark;
   try {
-    await updateDoc(doc(db, "orders", id), patch);
+    const b = writeBatch(db);
+    b.update(doc(db, "orders", id), patch);
+    // Public product review: shown under each product in the order.
+    b.set(doc(db, "reviews", id), {
+      uid: auth.currentUser.uid, name: String(o.customerName || "").trim().split(/\s+/)[0] || "Customer",
+      rating: v.r, remark, fishIds: [...new Set((o.items || []).map((i) => i.fishId).filter(Boolean))].slice(0, 30),
+      createdAt: serverTimestamp()
+    });
+    await b.commit();
+    S.revs = {};
     toast(t("rate.thanks"));
   } catch (e) { console.error(e); toast(t("rate.fail")); }
 }

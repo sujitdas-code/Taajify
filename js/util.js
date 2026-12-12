@@ -147,6 +147,13 @@ export function orderTotals(lines, deliveryCharge) {
   return { subtotal, delivery, total: subtotal + delivery };
 }
 // Cash the delivery partner has to collect (0 when the customer already paid online).
+// Payment state shown to the delivery partner: paid | verify (admin still checking UPI) | collect (take cash).
+export function payState(o) {
+  const p = o.payment || {};
+  if (p.status === "paid") return "paid";
+  if (p.method === "upi_now" && p.status === "submitted") return "verify";
+  return "collect";
+}
 export function collectAmount(o) {
   const p = o.payment || {};
   if (p.status === "paid") return 0;

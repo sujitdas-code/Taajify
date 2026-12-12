@@ -40,14 +40,14 @@ const DEFAULT_FISH = [
 
 const createdMs = (o) => o.createdAt?.toMillis?.() ?? 0;
 const timeLabel = (ms) => ms ? new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }) : "";
-const defaultDate = () => (U.istHour() < 12 ? U.istDate(0) : U.istDate(1));
+const defaultDate = () => U.firstBookingDate();
 
 function initAdmin() {
   const A = {
     tab: "orders", date: defaultDate(),
     orders: [], fish: [], settings: { ...U.DEFAULT_SETTINGS }, partners: [], cancelled: [],
     dirty: false, orderUnsub: null, unsubs: [],
-    future: [], futureFrom: U.addDays(U.istDate(1), 1), futureUnsub: null, formImgs: [],
+    future: [], futureFrom: U.addDays(U.firstBookingDate(), 1), fPick: "", futureUnsub: null, formImgs: [],
     dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish"
   };
 
@@ -94,7 +94,7 @@ function initAdmin() {
     initSeen("cancelled", A.cancelled.map((o) => o.id));
     softRender();
   }, err));
-  A.unsubs.push(onSnapshot(query(collection(db, "orders"), where("deliveryDate", "==", U.istDate(0))), (s) => {
+  A.unsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "==", "delivered")), (s) => {
     A.todayOrders = s.docs.map((d) => ({ id: d.id, ...d.data() }));
     initSeen("delivered", A.todayOrders.filter((o) => o.status === "delivered").map((o) => o.id));
     softRender();
@@ -209,7 +209,6 @@ function initAdmin() {
         <div class="line tot"><span>Total</span><span>${rs(o.total)}</span></div></div>
       <div class="small mt-s">${payLine(o)}</div>
       ${o.rating ? `<div class="small mt-s">Taajify: ${stars(o.rating)}${o.ratingRemark ? " – " + esc(o.ratingRemark) : ""}</div>` : ""}
-      ${o.partnerRating ? `<div class="small mt-s">Delivery partner: ${stars(o.partnerRating)}${o.partnerRemark ? " – " + esc(o.partnerRemark) : ""}</div>` : ""}
       ${cancelled ? "" : `<div class="ctl">
         <select data-act="status" data-id="${o.id}">${Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <select data-act="assign" data-id="${o.id}">
@@ -231,11 +230,9 @@ function initAdmin() {
     const d = A.date;
     const list = [...A.orders].sort((a, b) => createdMs(a) - createdMs(b));
     const active = list.filter((o) => o.status !== "cancelled");
-    const agg = U.aggregateFish(list);
     const closed = (A.settings.closedDates || []).includes(d);
     const revenue = active.reduce((s, o) => s + o.total, 0);
     const pendingUpi = active.filter((o) => o.payment?.method === "upi_now" && o.payment?.status === "submitted").length;
-    const placed = active.filter((o) => o.status === "placed").length;
     return `
       <div class="box row wrap">
         <button class="btn sm ghost" data-act="shift" data-n="-1">◀</button>
@@ -249,19 +246,8 @@ function initAdmin() {
       </div>
       ${closed ? `<div class="banner err row between"><span>Booking is closed for this date.</span><button class="btn sm" data-act="toggle-date">Reopen</button></div>`
                : `<div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn sm ghost" data-act="toggle-date">Close booking for this date</button></div>`}
-      <div class="box">
-        <div class="row between"><h3 style="margin:0">Market list</h3>
-          <span class="muted small">${active.length} orders · ${rs(revenue)}</span></div>
-        ${agg.length ? `<table class="t mt-s"><tr><th>Item</th><th class="num">Total</th><th class="num">Orders</th></tr>
-          ${agg.map((r) => `<tr><td><b>${esc(r.nameBn)}</b> <span class="muted">${esc(r.nameEn || "")}</span></td>
-            <td class="num"><b>${gramsLabel(r.grams)}</b></td><td class="num">${r.orders}</td></tr>`).join("")}</table>`
-          : '<div class="muted mt-s">No orders for this date yet.</div>'}
-        ${agg.length ? `<div class="row wrap mt">
-          <button class="btn sm ghost" data-act="copy-list">Copy list</button>
-          ${placed ? `<button class="btn sm" data-act="bulk-market">${placed} orders → "At the market"</button>` : ""}
-        </div>` : ""}
-        ${pendingUpi ? `<div class="banner mt-s">${pendingUpi} order(s) with UPI payment still to verify.</div>` : ""}
-      </div>
+      <div class="muted small mt-s">${active.length} orders · ${rs(revenue)}</div>
+      ${pendingUpi ? `<div class="banner mt-s">${pendingUpi} order(s) with UPI payment still to verify.</div>` : ""}
       ${active.filter((o) => o.status !== "delivered").map(orderCard).join("")}`;
   }
 
@@ -287,6 +273,7 @@ function initAdmin() {
     const catOf = (r) => (A.fish.find((f) => f.id === r.fishId)?.category) || "fish";
     const rows = agg.filter((r) => catOf(r) === A.mCat);
     const total = rows.reduce((s, r) => s + r.grams, 0);
+    const placedN = A.orders.filter((o) => o.status === "placed").length;
     return `<div class="box row wrap">
         <button class="btn sm ghost" data-act="shift" data-n="-1">◀</button>
         <input type="date" id="date" value="${A.date}" style="width:auto">
@@ -302,23 +289,28 @@ function initAdmin() {
           <tr><td><b>All ${CATEGORIES[A.mCat]}</b></td><td class="num"><b>${gramsLabel(total)}</b></td></tr></table>`
           : `<div class="muted">No ${CATEGORIES[A.mCat].toLowerCase()} ordered for this date.</div>`}
       </div>
-      <div class="muted small">Cancelled orders are not counted.</div>`;
+      <div class="row wrap">
+        ${rows.length || placedN ? `<button class="btn sm ghost" data-act="copy-list">Copy list</button>` : ""}
+        ${placedN ? `<button class="btn sm" data-act="bulk-market">${placedN} orders → "At the market"</button>` : ""}
+      </div>
+      <div class="muted small mt-s">Cancelled orders are not counted.</div>`;
   }
 
   // ------------------------------------------------------------ future bookings tab
   function futureTab() {
-    const list = A.future.filter((o) => o.status !== "cancelled").sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || createdMs(a) - createdMs(b));
+    const all = A.future.filter((o) => o.status !== "cancelled");
+    const list = (A.fPick ? all.filter((o) => o.deliveryDate === A.fPick) : all)
+      .sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate) || createdMs(a) - createdMs(b));
     const byDate = new Map();
     list.forEach((o) => { if (!byDate.has(o.deliveryDate)) byDate.set(o.deliveryDate, []); byDate.get(o.deliveryDate).push(o); });
     return `<div class="box row wrap">
-        <b>From</b><input type="date" id="fdate" value="${A.futureFrom}" min="${U.istDate(1)}" style="width:auto">
-        <button class="btn sm light" data-act="future-reset">Day after tomorrow</button>
+        <b>Pick a date</b><input type="date" id="fdate" value="${A.fPick}" min="${A.futureFrom}" style="width:auto">
+        ${A.fPick ? `<button class="btn sm light" data-act="future-reset">Show all dates</button>` : ""}
         <span class="grow"></span><span class="muted small">${list.length} active orders</span></div>
       ${byDate.size ? [...byDate.entries()].map(([d, os]) => {
-        const act = os;
-        const kg = act.reduce((s, o) => s + (o.items || []).reduce((a, i) => a + i.grams, 0), 0);
-        return `<h3 style="margin:16px 0 0">📅 ${dateLabel(d)} <span class="muted small">· ${act.length} orders · ${gramsLabel(kg)} · ${rs(act.reduce((s, o) => s + o.total, 0))}</span></h3>${os.map(orderCard).join("")}`;
-      }).join("") : '<div class="box center">No bookings from this date onward.</div>'}`;
+        const kg = os.reduce((s, o) => s + (o.items || []).reduce((a, i) => a + i.grams, 0), 0);
+        return `<h3 style="margin:16px 0 0">📅 ${dateLabel(d)} <span class="muted small">· ${os.length} orders · ${gramsLabel(kg)} · ${rs(os.reduce((s, o) => s + o.total, 0))}</span></h3>${os.map(orderCard).join("")}`;
+      }).join("") : `<div class="box center">${A.fPick ? "No bookings for this date." : "No future bookings yet."}</div>`}`;
   }
 
   // ------------------------------------------------------------ fish tab
@@ -599,7 +591,7 @@ function initAdmin() {
       customerName: o.customerName, phone: o.phone, address: o.address,
       items: (o.items || []).map((i) => ({ nameBn: i.nameBn, nameEn: i.nameEn || "", grams: i.grams })),
       deliveryDate: o.deliveryDate, deliverySlot: o.deliverySlot, status: o.status,
-      remarks: o.remarks || "", collect: U.collectAmount(o), updatedAt: serverTimestamp()
+      remarks: o.remarks || "", collect: U.collectAmount(o), payState: U.payState(o), updatedAt: serverTimestamp()
     };
   }
   const find = (id) => A.delivered.find((o) => o.id === id) || A.todayOrders.find((o) => o.id === id) || A.orders.find((o) => o.id === id) || A.cancelled.find((o) => o.id === id) || A.future.find((o) => o.id === id);
@@ -626,7 +618,7 @@ function initAdmin() {
       const b = writeBatch(db);
       b.update(doc(db, "orders", id), { "payment.status": status });
       if (o.deliveryPartnerUid) {
-        b.update(doc(db, "deliveries", id), { collect: U.collectAmount({ ...o, payment: { ...o.payment, status } }) });
+        b.update(doc(db, "deliveries", id), { collect: U.collectAmount({ ...o, payment: { ...o.payment, status } }), payState: U.payState({ ...o, payment: { ...o.payment, status } }) });
       }
       await b.commit();
     } catch (e) { console.error(e); toast("Could not save"); }
@@ -702,7 +694,7 @@ function initAdmin() {
         const fi = document.getElementById("pf-" + d.n); if (fi) fi.value = "";
         break;
       }
-      case "future-reset": A.futureFrom = U.addDays(U.istDate(1), 1); subFuture(); render(); break;
+      case "future-reset": A.fPick = ""; render(); break;
       case "fish-cancel": document.getElementById("fishform")?.remove(); break;
       case "fish-save": saveFish(d.id || null); break;
       case "fish-del": {
@@ -770,7 +762,7 @@ function initAdmin() {
     if (t.id === "date" && t.value) { setDate(t.value); return; }
     if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
     if (t.id && t.id.startsWith("bn-") && t.files && t.files[0]) { addBanner(Number(t.id.slice(3)), t.files[0]); return; }
-    if (t.id === "fdate" && t.value) { A.futureFrom = t.value; subFuture(); render(); return; }
+    if (t.id === "fdate") { A.fPick = t.value || ""; render(); return; }
     const d = t.dataset || {};
     if (d.act === "status") setStatus(d.id, t.value);
     else if (d.act === "paystat") setPayStatus(d.id, t.value);
