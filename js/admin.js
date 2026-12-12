@@ -173,13 +173,26 @@ function initAdmin() {
       return `${m} · ` + (p.status === "refunded" ? '<span class="badge delivered">Refunded</span>' : p.status === "void" ? '<span class="badge">No refund needed</span>'
         : `<span class="badge warn">Refund due</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}`);
     }
-    if (p.status === "paid") return `${m} · <span class="badge delivered">Payment received</span>`;
+    if (p.status === "paid" || o.codCollected) return `${m} · <span class="badge delivered">Payment received</span>`;
     const cash = o.codCollected ? '<span class="badge delivered">Cash collected by delivery partner</span>' : '<span class="badge warn">Cash pending</span>';
     if (p.status === "not_received") return `${m} · <span class="badge cancelled">Payment not received</span> ${cash}${p.method === "upi_now" ? ` UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}` : ""}`;
     if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>${proofImg(o)}`;
     return `${m} · ${cash}`;
   }
 
+  const isCash = (o) => { const p = o.payment || {}; return !!o.codCollected || (p.status !== "paid" && (p.method === "cod" || p.method === "upi_delivery" || p.status === "not_received")); };
+  function cashBlock(o) {
+    if (o.status !== "delivered" || !isCash(o)) return "";
+    const v = o.partnerCash || "pending";
+    return `<div class="${v === "yes" ? "banner ok" : "banner err"} mt-s"><b>${v === "yes" ? "Cash received from delivery partner" : "Cash to be collected from delivery partner " + rs(o.total)}</b></div>
+      <div class="ctl"><span class="lbl">Cash received from delivery partner?</span>
+        <select data-act="pcash" data-id="${o.id}">${[["pending", "Pending"], ["yes", "Yes"], ["no", "No"]].map(([k, l]) => `<option value="${k}" ${v === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>`;
+  }
+  function deliveredInfo(o) {
+    const p = o.payment || {};
+    const pay = p.status === "paid" || o.codCollected ? "Paid" : p.status === "not_received" ? "Not received" : p.method === "upi_now" ? "To verify" : "Pending";
+    return `<div class="small mt-s"><b>Delivered by ${esc(o.deliveryPartnerName || "admin")}</b> · Payment: <b>${pay}</b></div>`;
+  }
   function orderCard(o) {
     const cancelled = o.status === "cancelled";
     const a = o.address || {};
@@ -209,7 +222,8 @@ function initAdmin() {
         <div class="line tot"><span>Total</span><span>${rs(o.total)}</span></div></div>
       <div class="small mt-s">${payLine(o)}</div>
       ${o.rating ? `<div class="small mt-s">Taajify: ${stars(o.rating)}${o.ratingRemark ? " – " + esc(o.ratingRemark) : ""}</div>` : ""}
-      ${cancelled ? "" : `<div class="ctl">
+      ${o.status === "delivered" ? deliveredInfo(o) + cashBlock(o) : ""}
+      ${cancelled || o.status === "delivered" ? "" : `<div class="ctl">
         <select data-act="status" data-id="${o.id}">${Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <select data-act="assign" data-id="${o.id}">
           <option value="">Delivery partner: none</option>
@@ -367,12 +381,61 @@ function initAdmin() {
       const file = e.target.files[0];
       if (!file) return;
       try {
-        const url = await U.resizeImage(file);
+        const url = await cropPhoto(file);
+        e.target.value = "";
+        if (!url) return;
         A.formImgs[n] = url;
         const p = ov.querySelector("#pv-" + n);
         p.src = url; p.classList.remove("hidden");
-      } catch (x) { toast("Could not read the image"); }
+      } catch (x) { console.error(x); toast("Could not read the image"); }
     }));
+  }
+
+  // Square crop: drag the photo to move it, slider to zoom. Returns a 720x720 JPEG data URL (or null if cancelled).
+  function cropPhoto(file) {
+    return new Promise((resolve, reject) => {
+      const src = URL.createObjectURL(file);
+      const im = new Image();
+      im.onerror = () => { URL.revokeObjectURL(src); reject(new Error("load")); };
+      im.onload = () => {
+        const ov = document.createElement("div");
+        ov.className = "overlay"; ov.style.zIndex = 400;
+        ov.innerHTML = `<div class="sheet"><h3 style="margin:0">Adjust photo</h3>
+          <div class="muted small">Drag to move, slider to zoom. This square is what customers see.</div>
+          <div class="cropbox" id="cb"><img id="cbi" src="${src}" alt="" draggable="false"></div>
+          <input type="range" id="cbz" min="100" max="300" value="100" style="width:100%">
+          <div class="row mt"><button class="btn ghost" id="cb-cancel">Cancel</button><button class="btn green grow" id="cb-ok">Use photo</button></div></div>`;
+        document.body.appendChild(ov);
+        const box = ov.querySelector("#cb"), img = ov.querySelector("#cbi"), z = ov.querySelector("#cbz");
+        const B = box.clientWidth;
+        const base = Math.max(B / im.naturalWidth, B / im.naturalHeight);
+        let zoom = 1, x = (B - im.naturalWidth * base) / 2, y = (B - im.naturalHeight * base) / 2;
+        const clamp = () => {
+          const w = im.naturalWidth * base * zoom, h = im.naturalHeight * base * zoom;
+          x = Math.min(0, Math.max(B - w, x)); y = Math.min(0, Math.max(B - h, y));
+        };
+        const draw = () => { clamp(); img.style.width = im.naturalWidth * base * zoom + "px"; img.style.height = im.naturalHeight * base * zoom + "px"; img.style.transform = `translate(${x}px,${y}px)`; };
+        draw();
+        let drag = null;
+        box.addEventListener("pointerdown", (e) => { drag = { px: e.clientX, py: e.clientY, x, y }; box.setPointerCapture(e.pointerId); });
+        box.addEventListener("pointermove", (e) => { if (!drag) return; x = drag.x + e.clientX - drag.px; y = drag.y + e.clientY - drag.py; draw(); });
+        ["pointerup", "pointercancel"].forEach((ev) => box.addEventListener(ev, () => { drag = null; }));
+        z.addEventListener("input", () => {
+          const nz = Number(z.value) / 100, cx = (B / 2 - x) / zoom, cy = (B / 2 - y) / zoom;
+          zoom = nz; x = B / 2 - cx * zoom; y = B / 2 - cy * zoom; draw();
+        });
+        const done = (v) => { URL.revokeObjectURL(src); ov.remove(); resolve(v); };
+        ov.querySelector("#cb-cancel").onclick = () => done(null);
+        ov.querySelector("#cb-ok").onclick = () => {
+          const OUT = 720, k = im.naturalWidth / (im.naturalWidth * base * zoom);
+          const c = document.createElement("canvas"); c.width = c.height = OUT;
+          const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, OUT, OUT);
+          g.drawImage(im, -x * k, -y * k, B * k, B * k, 0, 0, OUT, OUT);
+          done(c.toDataURL("image/jpeg", 0.8));
+        };
+      };
+      im.src = src;
+    });
   }
 
   async function saveFish(id) {
@@ -766,6 +829,7 @@ function initAdmin() {
     const d = t.dataset || {};
     if (d.act === "status") setStatus(d.id, t.value);
     else if (d.act === "paystat") setPayStatus(d.id, t.value);
+    else if (d.act === "pcash") updateDoc(doc(db, "orders", d.id), { partnerCash: t.value }).catch((e) => { console.error(e); toast("Could not save"); });
     else if (d.act === "assign") assign(d.id, t.value);
     else if (d.act === "price") {
       const n = Number(t.value);

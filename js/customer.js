@@ -67,6 +67,7 @@ async function loadProfile(user) {
 
 function subscribe(user) {
   const onErr = (e) => console.error(e);
+  loadRatings();
   S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
     S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
     S.fishLoaded = true;
@@ -216,8 +217,12 @@ function bannerHtml() {
 // While a finger is on the banner it stays put; 3 seconds after release it starts sliding again.
 let bannerHold = false, bannerLast = Date.now();
 const inBanner = (e) => !!(e.target && e.target.closest && e.target.closest("#hbs"));
-["touchstart", "pointerdown", "mousedown"].forEach((ev) => document.addEventListener(ev, (e) => { if (inBanner(e)) bannerHold = true; }, true));
-["touchend", "touchcancel", "pointerup", "pointercancel", "mouseup"].forEach((ev) => document.addEventListener(ev, () => { if (bannerHold) { bannerHold = false; bannerLast = Date.now(); } }, true));
+// Touch events only: pointercancel fires as soon as the browser starts a swipe, which used to release the hold too early.
+["touchstart", "mousedown"].forEach((ev) => document.addEventListener(ev, (e) => { if (inBanner(e)) { bannerHold = true; bannerLast = Date.now(); } }, { capture: true, passive: true }));
+const bannerRelease = (e) => { if (bannerHold && !(e.touches && e.touches.length)) { bannerHold = false; bannerLast = Date.now(); } };
+["touchend", "touchcancel", "mouseup"].forEach((ev) => document.addEventListener(ev, bannerRelease, { capture: true, passive: true }));
+document.addEventListener("contextmenu", (e) => { if (inBanner(e)) e.preventDefault(); }, true);
+setInterval(() => { if (bannerHold && Date.now() - bannerLast > 60000) bannerHold = false; }, 5000);
 setInterval(() => {
   const el = document.getElementById("hbs");
   if (!el || el.children.length < 2 || document.hidden || bannerHold || Date.now() - bannerLast < 3000) return;
@@ -228,6 +233,11 @@ setInterval(() => {
 }, 500);
 document.addEventListener("scroll", (e) => {
   const el = e.target;
+  if (el && el.id === "pslider") {
+    const i = Math.round(el.scrollLeft / (el.clientWidth || 1));
+    document.querySelectorAll("#pdots i").forEach((d, n) => d.classList.toggle("on", n === i));
+    return;
+  }
   if (!el || el.id !== "hbs") return;
   const i = Math.round(el.scrollLeft / (el.clientWidth || 1));
   document.querySelectorAll("#hbd i").forEach((d, n) => d.classList.toggle("on", n === i));
@@ -281,24 +291,62 @@ function imgsHtml(f) {
   const imgs = U.fishImages(f);
   if (!imgs.length) return catIcon[catOf(f)] || "🐟";
   if (imgs.length === 1) return `<img loading="lazy" src="${esc(imgs[0])}" alt="">`;
-  return `<div class="slider">${imgs.map((x) => `<img loading="lazy" src="${esc(x)}" alt="">`).join("")}</div><span class="imgcount">${imgs.length} 📷</span>`;
+  return `<div class="slider">${imgs.map((x) => `<img loading="lazy" src="${esc(x)}" alt="">`).join("")}</div>`;
 }
 
+const qMin = (f) => U.qtyOptions(f)[0];
+const qStep = (f) => (qMin(f) >= 1000 ? 500 : 250);
 function cardHtml(f) {
   const inCart = S.cart.find((c) => c.fishId === f.id);
   const out = f.available === false;
-  const btn = catSoon(f) ? `<button class="btn sm soon" disabled>${t("soon")}</button>`
-    : out
-    ? `<button class="btn sm" disabled>${t("out")}</button>`
-    : `<button class="btn sm ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`;
+  const soon = catSoon(f);
+  const opts = U.qtyOptions(f).slice(0, 3);
+  const cur = inCart ? inCart.grams : (S.qsel || {})[f.id] || opts[0];
+  const all = [...new Set([...opts, cur])].sort((a, b) => a - b);
+  const fab = soon || out ? "" : inCart
+    ? `<div class="fab open ${S.popId === f.id ? "pop" : ""}"><button data-act="fab-minus" data-id="${f.id}" aria-label="-">−</button><span>${gramsLabel(inCart.grams)}</span><button data-act="fab-plus" data-id="${f.id}" aria-label="+">+</button></div>`
+    : `<button class="fab" data-act="fab-add" data-id="${f.id}" aria-label="${t("add")}">+</button>`;
+  const status = soon ? `<span class="soonlbl">${t("soon")}</span>` : out ? `<span class="soonlbl">${t("out")}</span>` : "";
   return `<div class="card ${out ? "out" : ""}">
-    <div class="imgbox" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div>
+    <div class="imgbox" data-act="open" data-id="${f.id}">${imgsHtml(f)}${fab}</div>
     <div class="body">
       <div class="nm" data-act="open" data-id="${f.id}">${esc(f.nameBn)}${f.nameEn ? ` <span>(${esc(f.nameEn)})</span>` : ""}</div>
       ${f.sizeNote ? `<div class="note">${esc(f.sizeNote)}</div>` : ""}
-      <div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
-      ${btn}
+      ${ratingLine(f.id)}
+      <div class="prow"><div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
+        ${status || `<select class="qsel" data-act="qsel" data-id="${f.id}">${all.map((g) => `<option value="${g}" ${g === cur ? "selected" : ""}>${gramsLabel(g)}</option>`).join("")}<option value="custom">${t("qty.custom")}…</option></select>`}</div>
     </div></div>`;
+}
+
+// Fly a small copy of the product photo into the cart tab.
+function flyToCart(fromEl) {
+  try {
+    const target = document.querySelector('#navwrap [data-v="cart"]');
+    const card = fromEl && fromEl.closest(".card, .pimg, .box");
+    const img = card && card.querySelector("img");
+    if (!target || !fromEl) return;
+    const a = fromEl.getBoundingClientRect(), b = target.getBoundingClientRect();
+    const el = document.createElement(img ? "img" : "div");
+    if (img) el.src = img.src; else el.textContent = "🐟";
+    el.className = "flyer";
+    el.style.cssText = `left:${a.left + a.width / 2 - 22}px;top:${a.top + a.height / 2 - 22}px`;
+    document.body.appendChild(el);
+    const dx = b.left + b.width / 2 - (a.left + a.width / 2), dy = b.top + b.height / 2 - (a.top + a.height / 2);
+    const an = el.animate([{ transform: "translate(0,0) scale(1)", opacity: 1 }, { transform: `translate(${dx}px,${dy}px) scale(.2)`, opacity: .4 }], { duration: 650, easing: "cubic-bezier(.5,0,.8,.4)" });
+    an.onfinish = () => { el.remove(); target.classList.add("bump"); setTimeout(() => target.classList.remove("bump"), 400); };
+  } catch (e) { /* animation is optional */ }
+}
+function setQty(fishId, grams, fromEl) {
+  const f = S.fish.find((x) => x.id === fishId);
+  if (!f) return;
+  const min = qMin(f);
+  const cur = S.cart.find((c) => c.fishId === fishId);
+  if (grams < min) {
+    S.cart = S.cart.filter((c) => c.fishId !== fishId);
+  } else if (cur) cur.grams = grams;
+  else { S.cart.push({ fishId, grams }); if (fromEl) flyToCart(fromEl); S.popId = fishId; }
+  saveCart(); renderNav();
+  if (S.view === "home") drawGrid(); else render();
 }
 
 function drawSuggest() {
@@ -312,27 +360,28 @@ function drawSuggest() {
 }
 
 // ---- product page
-function loadReviews(id) {
-  S.revs = S.revs || {};
-  if (S.revs[id]) return;
-  S.revs[id] = { loading: true, list: [] };
-  getDocs(query(collection(db, "reviews"), where("fishIds", "array-contains", id))).then((snap) => {
-    const list = snap.docs.map((d) => d.data()).sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)).slice(0, 20);
-    S.revs[id] = { loading: false, list };
-    if (S.view === "product" && S.productId === id) render();
-  }).catch((e) => { console.error(e); S.revs[id] = { loading: false, list: [] }; });
+function loadRatings() {
+  getDocs(collection(db, "reviews")).then((snap) => {
+    const m = {};
+    snap.docs.forEach((d) => {
+      const x = d.data();
+      (x.fishIds || []).forEach((id) => { const e = m[id] || (m[id] = { sum: 0, n: 0 }); e.sum += Number(x.rating) || 0; e.n++; });
+    });
+    S.ratings = m;
+    if (S.view === "home") drawGrid(); else if (S.view === "product") render();
+  }).catch((e) => console.error(e));
+}
+function ratingLine(id) {
+  const e = (S.ratings || {})[id];
+  if (!e || !e.n) return "";
+  return `<div class="rating"><b>★ ${(e.sum / e.n).toFixed(1)}</b> <span>(${e.n})</span></div>`;
 }
 function reviewsHtml(id) {
-  const r = (S.revs || {})[id];
-  if (!r || r.loading) return "";
-  if (!r.list.length) return `<div class="box"><b>${t("rev.title")}</b><div class="muted small mt-s">${t("rev.none")}</div></div>`;
-  const avg = r.list.reduce((s, x) => s + x.rating, 0) / r.list.length;
-  const st = (n) => `<span style="color:#f0a500">${"★".repeat(n)}${"☆".repeat(5 - n)}</span>`;
-  return `<div class="box"><div class="row between"><b>${t("rev.title")}</b><span><b>${avg.toFixed(1)}</b> ${st(Math.round(avg))} <span class="muted small">(${r.list.length})</span></span></div>
-    ${r.list.map((x) => `<div class="mt-s" style="border-top:1px solid var(--line,#e6e6e6);padding-top:8px">${st(x.rating)} <b class="small">${esc(x.name || "")}</b>${x.remark ? `<div class="small">${esc(x.remark)}</div>` : ""}</div>`).join("")}</div>`;
+  const e = (S.ratings || {})[id];
+  if (!e || !e.n) return "";
+  return `<div class="box row between"><b>${t("rev.avg")}</b><span><b>★ ${(e.sum / e.n).toFixed(1)}</b> <span class="muted small">(${e.n})</span></span></div>`;
 }
 function openProduct(id) {
-  loadReviews(id);
   if (S.view !== "product") { S.homeY = window.scrollY; history.pushState({ p: 1 }, ""); }
   S.productId = id;
   go("product");
@@ -355,17 +404,26 @@ function productHtml() {
   const out = f.available === false;
   const similar = [...S.fish.filter((x) => x.id !== f.id && catOf(x) === catOf(f)), ...S.fish.filter((x) => x.id !== f.id && catOf(x) !== catOf(f))]
     .filter((x) => x.available !== false).slice(0, 8);
+  const opts = U.qtyOptions(f);
+  S.pq = S.pq || {};
+  const cur = S.pq[f.id] ?? (inCart ? inCart.grams : opts[0]);
+  const chipsG = [...new Set([...opts, cur])].sort((a, b) => a - b);
   return `<div class="topbar">${back}</div>
     <div class="pimg">${imgs.length
-      ? `<div class="slider">${imgs.map((x) => `<img src="${esc(x)}" alt="">`).join("")}</div>${imgs.length > 1 ? `<span class="imgcount">${imgs.length} 📷</span>` : ""}`
+      ? `<div class="slider" id="pslider">${imgs.map((x) => `<img src="${esc(x)}" alt="" draggable="false">`).join("")}</div>${imgs.length > 1 ? `<div class="pdots" id="pdots">${imgs.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : ""}`
       : `<div class="ph">${catIcon[catOf(f)] || "🐟"}</div>`}</div>
     <div class="box">
       <div style="font-size:20px;font-weight:700">${esc(f.nameBn)}${f.nameEn ? ` <span class="muted" style="font-weight:400">(${esc(f.nameEn)})</span>` : ""}</div>
       <div class="muted small mt-s">${esc(t("cat." + catOf(f)))}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div>
       <div class="mt-s" style="color:var(--teal);font-size:24px;font-weight:700">${rs(f.pricePerKg)}<small class="muted" style="font-size:13px;font-weight:400">${t("perKg")}</small></div>
+      ${ratingLine(f.id)}
       ${catSoon(f) ? `<button class="btn block mt soon" disabled>${t("soon")}</button>`
         : out ? `<button class="btn block mt" disabled>${t("out")}</button>`
-        : `<button class="btn block mt ${inCart ? "green" : ""}" data-act="add" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) : t("add")}</button>`}
+        : `<div class="chips mt-s" id="pchips">${chipsG.map((g) => `<button class="chip ${cur === g ? "on" : ""}" data-act="pqty" data-g="${g}">${gramsLabel(g)}</button>`).join("")}</div>
+          <label class="f">${t("qty.customKg", { min: gramsLabel(opts[0]) })}</label>
+          <input id="pcustom" type="number" inputmode="decimal" min="0" step="0.05" placeholder="kg">
+          <div class="row between mt-s"><span class="muted">${t("sheet.price")}</span><span class="big" id="ppr" style="font-size:22px;font-weight:700;color:var(--teal)">${rs(U.lineAmount(f.pricePerKg, cur))}</span></div>
+          <button class="btn block mt ${inCart ? "green" : ""}" data-act="padd" data-id="${f.id}">${inCart ? "✓ " + gramsLabel(inCart.grams) + " · " + t("sheet.update") : t("add")}</button>`}
     </div>
     ${reviewsHtml(f.id)}
     ${similar.length ? `<h3 style="margin:18px 0 0">${t("prod.similar")}</h3><div class="grid">${similar.map(cardHtml).join("")}</div>` : ""}`;
@@ -393,7 +451,9 @@ function drawSheet() {
     <div class="muted small">${t("sheet.q")}</div>
     <div class="chips mt-s">${[...new Set([...U.qtyOptions(f), S.sheet.grams])].sort((a, b) => a - b).map((g) =>
       `<button class="chip ${S.sheet.grams === g ? "on" : ""}" data-act="qty" data-g="${g}">${gramsLabel(g)}</button>`).join("")}</div>
-    <div class="row between mt"><span class="muted">${t("sheet.price")}</span><span class="big">${rs(U.lineAmount(f.pricePerKg, S.sheet.grams))}</span></div>
+    <label class="f">${t("qty.customKg", { min: gramsLabel(U.qtyOptions(f)[0]) })}</label>
+    <input id="qcustom" type="number" inputmode="decimal" min="0" step="0.05" placeholder="kg">
+    <div class="row between mt"><span class="muted">${t("sheet.price")}</span><span class="big" id="sheetprice">${rs(U.lineAmount(f.pricePerKg, S.sheet.grams))}</span></div>
     <div class="row mt">
       <button class="btn ghost" data-act="sheet-close">${t("sheet.cancel")}</button>
       <button class="btn green grow" data-act="sheet-ok">${S.sheet.editing ? t("sheet.update") : t("sheet.add")}</button>
@@ -402,6 +462,8 @@ function drawSheet() {
 
 function sheetOk() {
   const { fishId, grams } = S.sheet;
+  const sf = S.fish.find((x) => x.id === fishId);
+  if (sf && grams < U.qtyOptions(sf)[0]) return toast(t("qty.min", { min: gramsLabel(U.qtyOptions(sf)[0]) }));
   const cur = S.cart.find((c) => c.fishId === fishId);
   if (cur) cur.grams = grams; else S.cart.push({ fishId, grams });
   saveCart();
@@ -597,9 +659,9 @@ function payText(o) {
     if (p.status === "void") return "";
     return t("paytxt.refund");
   }
-  if (p.status === "paid") return t("paytxt.paid");
+  if (p.status === "paid" || o.codCollected) return t("paytxt.paid");
   if (p.status === "not_received") return `<span style="color:var(--danger);font-weight:600">${t("paytxt.notrecv")}</span>`;
-  if (p.method === "upi_now") return t("paytxt.verify", { utr: esc(p.utr || "") });
+  if (p.method === "upi_now") return t("paytxt.verify");
   return `${p.method ? t("pay." + p.method) : ""} · ${t("paytxt.onDelivery")}`;
 }
 
@@ -712,7 +774,7 @@ async function submitRating(id) {
       createdAt: serverTimestamp()
     });
     await b.commit();
-    S.revs = {};
+    loadRatings();
     toast(t("rate.thanks"));
   } catch (e) { console.error(e); toast(t("rate.fail")); }
 }
@@ -861,6 +923,18 @@ document.addEventListener("click", (e) => {
       drawSuggest(); drawGrid(); break;
     }
     case "add": openSheet(d.id); break;
+    case "fab-add": { const f = S.fish.find((x) => x.id === d.id); if (f) setQty(d.id, (S.qsel || {})[d.id] || qMin(f), el); break; }
+    case "fab-plus": { const c = S.cart.find((x) => x.fishId === d.id), f = S.fish.find((x) => x.id === d.id); if (c && f) { S.popId = d.id; setQty(d.id, c.grams + qStep(f)); } break; }
+    case "fab-minus": { const c = S.cart.find((x) => x.fishId === d.id), f = S.fish.find((x) => x.id === d.id); if (c && f) { S.popId = d.id; setQty(d.id, c.grams - qStep(f)); } break; }
+    case "pqty": { S.pq = S.pq || {}; S.pq[S.productId] = Number(d.g); render(); break; }
+    case "padd": {
+      const f = S.fish.find((x) => x.id === d.id); if (!f) break;
+      const g = (S.pq || {})[d.id] ?? qMin(f);
+      if (g < qMin(f)) return toast(t("qty.min", { min: gramsLabel(qMin(f)) }));
+      const had = S.cart.find((x) => x.fishId === d.id);
+      if (had) had.grams = g; else { S.cart.push({ fishId: d.id, grams: g }); flyToCart(el); }
+      saveCart(); renderNav(); toast(t("toast.added")); render(); break;
+    }
     case "qty": S.sheet.grams = Number(d.g); drawSheet(); break;
     case "sheet-close": S.sheet = null; drawSheet(); break;
     case "sheet-ok": sheetOk(); break;
@@ -889,7 +963,17 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("input", (e) => {
-  if (e.target.id === "q") { S.search = e.target.value; drawSuggest(); drawGrid(); }
+  if (e.target.id === "qcustom" && S.sheet) {
+    S.sheet.grams = Math.max(0, Math.round(Number(e.target.value) * 1000));
+    const f = S.fish.find((x) => x.id === S.sheet.fishId), pe = document.getElementById("sheetprice");
+    if (f && pe) pe.textContent = rs(U.lineAmount(f.pricePerKg, S.sheet.grams));
+    document.querySelectorAll("#sheet .chip").forEach((c) => c.classList.remove("on"));
+  } else if (e.target.id === "pcustom") {
+    const f = S.fish.find((x) => x.id === S.productId); if (!f) return;
+    S.pq = S.pq || {}; S.pq[f.id] = Math.max(0, Math.round(Number(e.target.value) * 1000));
+    const pe = document.getElementById("ppr"); if (pe) pe.textContent = rs(U.lineAmount(f.pricePerKg, S.pq[f.id]));
+    document.querySelectorAll("#pchips .chip").forEach((c) => c.classList.remove("on"));
+  } else if (e.target.id === "q") { S.search = e.target.value; drawSuggest(); drawGrid(); }
   else if (e.target.id === "utr") S.checkout.utr = e.target.value;
   else if (e.target.id === "remarks") S.checkout.remarks = e.target.value;
   else if (e.target.dataset && e.target.dataset.rv && S.rv[e.target.dataset.id]) S.rv[e.target.dataset.id][e.target.dataset.rv] = e.target.value;
@@ -899,7 +983,14 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("change", (e) => {
   const id = e.target.id;
-  if (id === "pick-date") {
+  if (e.target.dataset && e.target.dataset.act === "qsel") {
+    const fid = e.target.dataset.id;
+    if (e.target.value === "custom") { openSheet(fid); drawGrid(); return; }
+    S.qsel = S.qsel || {}; S.qsel[fid] = Number(e.target.value);
+    const c = S.cart.find((x) => x.fishId === fid);
+    if (c) { c.grams = Number(e.target.value); saveCart(); renderNav(); }
+    drawGrid();
+  } else if (id === "pick-date") {
     const v = e.target.value;
     if ((S.settings.closedDates || []).includes(v)) { toast(t("place.dateClosed")); return render(); }
     S.checkout.date = v || null; render();
