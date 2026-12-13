@@ -105,7 +105,7 @@ window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); defe
 window.addEventListener("appinstalled", () => { deferredInstall = null; updateInstall(); });
 function updateInstall() {
   let w = document.getElementById("instw");
-  const can = S.user && !isStandalone() && !instHidden() && (deferredInstall || isIOS());
+  const can = !isStandalone() && !instHidden() && (deferredInstall || isIOS());
   if (!can) { if (w) w.remove(); return; }
   if (!w) {
     w = document.createElement("div"); w.id = "instw"; w.className = "instw";
