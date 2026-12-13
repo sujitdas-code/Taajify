@@ -109,7 +109,7 @@ function updateInstall() {
   if (!can) { if (w) w.remove(); return; }
   if (!w) {
     w = document.createElement("div"); w.id = "instw"; w.className = "instw";
-    w.innerHTML = `<span class="instlbl"></span><button class="instbtn" data-act="install" aria-label="install">⬇</button><button class="instx" data-act="install-x" aria-label="close">×</button>`;
+    w.innerHTML = `<button class="instbtn" data-act="install"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v11"/><path d="M7.5 9.5 12 14l4.5-4.5"/><path d="M4 16v3.5h16V16"/></svg><span class="instlbl"></span></button><button class="instx" data-act="install-x" aria-label="close">×</button>`;
     document.body.appendChild(w);
   }
   w.querySelector(".instlbl").textContent = t("inst.btn");
