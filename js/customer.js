@@ -32,6 +32,7 @@ const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a
 const val = (id) => (document.getElementById(id)?.value ?? "");
 const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || String(a.nameBn).localeCompare(String(b.nameBn));
 document.body.classList.add("cust");
+try { S.deepP = new URLSearchParams(location.search).get("p"); } catch (e) { /* ignore */ }
 const catOf = (f) => f.category || "fish";
 const catSoon = (f) => S.settings.catStatus?.[catOf(f)] === "soon";
 const catIcon = { fish: "🐟", chicken: "🍗", meat: "🐐", veg: "🥬" };
@@ -71,6 +72,7 @@ function subscribe(user) {
   S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
     S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
     S.fishLoaded = true;
+    if (S.deepP && S.fish.some((x) => x.id === S.deepP)) { const p = S.deepP; S.deepP = null; openProduct(p); } else
     refresh();
   }, (e) => { console.error(e); S.fishLoaded = true; refresh(); }));
   S.unsubs.push(onSnapshot(doc(db, "settings", "app"), (s) => {
@@ -95,6 +97,7 @@ function go(view) {
 
 function render() {
   const v = S.view;
+  document.body.classList.toggle("prodview", v === "product");
   if (v === "login") $app.innerHTML = loginHtml();
   else if (!S.user) return;
   else if (v === "home") $app.innerHTML = homeHtml();
@@ -306,16 +309,28 @@ function cardHtml(f) {
   const fab = soon || out ? "" : inCart
     ? `<div class="fab open ${S.popId === f.id ? "pop" : ""}"><button data-act="fab-minus" data-id="${f.id}" aria-label="-">−</button><span>${gramsLabel(inCart.grams)}</span><button data-act="fab-plus" data-id="${f.id}" aria-label="+">+</button></div>`
     : `<button class="fab" data-act="fab-add" data-id="${f.id}" aria-label="${t("add")}">+</button>`;
-  const status = soon ? `<span class="soonlbl">${t("soon")}</span>` : out ? `<span class="soonlbl">${t("out")}</span>` : "";
+  const pill = soon ? `<div class="qpill dis">${t("soon")}</div>` : out ? `<div class="qpill dis">${t("out")}</div>`
+    : `<label class="qpill"><select class="qsel" data-act="qsel" data-id="${f.id}">${all.map((g) => `<option value="${g}" ${g === cur ? "selected" : ""}>${gramsLabel(g)}</option>`).join("")}<option value="custom">${t("qty.custom")}…</option></select><i>▾</i></label>`;
   return `<div class="card ${out ? "out" : ""}">
-    <div class="imgbox" data-act="open" data-id="${f.id}">${imgsHtml(f)}${fab}</div>
+    <div class="imgwrap"><div class="imgbox" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div>${fab}</div>
+    ${pill}
     <div class="body">
+      <div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
       <div class="nm" data-act="open" data-id="${f.id}">${esc(f.nameBn)}${f.nameEn ? ` <span>(${esc(f.nameEn)})</span>` : ""}</div>
       ${f.sizeNote ? `<div class="note">${esc(f.sizeNote)}</div>` : ""}
       ${ratingLine(f.id)}
-      <div class="prow"><div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
-        ${status || `<select class="qsel" data-act="qsel" data-id="${f.id}">${all.map((g) => `<option value="${g}" ${g === cur ? "selected" : ""}>${gramsLabel(g)}</option>`).join("")}<option value="custom">${t("qty.custom")}…</option></select>`}</div>
     </div></div>`;
+}
+
+async function shareProduct(id) {
+  const f = S.fish.find((x) => x.id === id);
+  if (!f) return;
+  const url = location.origin + location.pathname.replace(/[^/]*$/, "") + "?p=" + encodeURIComponent(id);
+  const text = `${U.fishTitle(f)} - ${rs(f.pricePerKg)}${t("perKg")} | Taajify`;
+  try {
+    if (navigator.share) await navigator.share({ title: "Taajify", text, url });
+    else { await navigator.clipboard.writeText(text + "\n" + url); toast(t("share.copied")); }
+  } catch (e) { /* cancelled */ }
 }
 
 // Fly a small copy of the product photo into the cart tab.
@@ -408,8 +423,10 @@ function productHtml() {
   S.pq = S.pq || {};
   const cur = S.pq[f.id] ?? (inCart ? inCart.grams : opts[0]);
   const chipsG = [...new Set([...opts, cur])].sort((a, b) => a - b);
-  return `<div class="topbar">${back}</div>
-    <div class="pimg">${imgs.length
+  return `<div class="pimg">
+      <button class="pbtn l" data-act="back" aria-label="${t("prod.back")}">←</button>
+      <button class="pbtn r" data-act="share" data-id="${f.id}" aria-label="${t("share")}">⤴</button>
+      ${imgs.length
       ? `<div class="slider" id="pslider">${imgs.map((x) => `<img src="${esc(x)}" alt="" draggable="false">`).join("")}</div>${imgs.length > 1 ? `<div class="pdots" id="pdots">${imgs.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</div>` : ""}`
       : `<div class="ph">${catIcon[catOf(f)] || "🐟"}</div>`}</div>
     <div class="box">
@@ -676,6 +693,29 @@ function rateForm(o) {
     <button class="btn green block mt-s" data-act="rate-submit" data-id="${o.id}">${t("rate.submit")}</button></div>`;
 }
 
+function resubHtml(o) {
+  const p = o.payment || {};
+  if (p.method !== "upi_now" || p.status !== "not_received" || ["cancelled", "delivered"].includes(o.status)) return "";
+  const has = (S.rsProof || {})[o.id];
+  return `<div class="box mt-s" style="background:#fff7e6;border:0"><div class="small"><b>${t("resub.title")}</b></div>
+    <input id="rs-utr-${o.id}" type="text" maxlength="40" placeholder="UTR" class="mt-s">
+    ${has ? `<img class="thumb" style="width:60px;height:60px;margin-top:6px" src="${esc(has)}" alt="">` : ""}
+    <input id="rs-file-${o.id}" type="file" accept="image/*" class="mt-s">
+    <button class="btn sm green mt-s" data-act="resub" data-id="${o.id}">${t("resub.send")}</button></div>`;
+}
+async function resubmit(id) {
+  const o = S.orders.find((x) => x.id === id);
+  if (!o) return;
+  const utr = (document.getElementById("rs-utr-" + id)?.value || "").trim().slice(0, 40);
+  const proof = (S.rsProof || {})[id] || "";
+  if (!utr && !proof) return toast(t("resub.need"));
+  try {
+    await updateDoc(doc(db, "orders", id), { payment: { method: "upi_now", status: "submitted", utr, ...(proof ? { proof } : {}) } });
+    if (S.rsProof) delete S.rsProof[id];
+    toast(t("resub.sent"));
+  } catch (e) { console.error(e); toast(t("rate.fail")); }
+}
+
 function orderCard(o) {
   const cancelled = o.status === "cancelled";
   const idx = U.STATUS_FLOW.indexOf(o.status);
@@ -699,6 +739,7 @@ function orderCard(o) {
       <div class="line"><span class="muted">${t("cart.delivery")}</span><span>${rs(o.deliveryCharge)}</span></div>
       <div class="line tot"><span>${t("cart.total")}</span><span>${rs(o.total)}</span></div></div>
     ${pt ? `<div class="small mt-s">${pt}</div>` : ""}
+    ${resubHtml(o)}
     ${rateBlock}
     <div class="row wrap mt-s">
       ${cancellable ? `<button class="btn sm danger" data-act="cancel" data-id="${o.id}">${t("orders.cancel")}</button>
@@ -923,6 +964,8 @@ document.addEventListener("click", (e) => {
       drawSuggest(); drawGrid(); break;
     }
     case "add": openSheet(d.id); break;
+    case "resub": resubmit(d.id); break;
+    case "share": shareProduct(d.id); break;
     case "fab-add": { const f = S.fish.find((x) => x.id === d.id); if (f) setQty(d.id, (S.qsel || {})[d.id] || qMin(f), el); break; }
     case "fab-plus": { const c = S.cart.find((x) => x.fishId === d.id), f = S.fish.find((x) => x.id === d.id); if (c && f) { S.popId = d.id; setQty(d.id, c.grams + qStep(f)); } break; }
     case "fab-minus": { const c = S.cart.find((x) => x.fishId === d.id), f = S.fish.find((x) => x.id === d.id); if (c && f) { S.popId = d.id; setQty(d.id, c.grams - qStep(f)); } break; }
@@ -997,6 +1040,10 @@ document.addEventListener("change", (e) => {
   } else if (id === "pick-time") {
     S.checkout.customTime = e.target.value;
     S.checkout.slot = e.target.value ? U.fmtTime(e.target.value) : null; render();
+  } else if (id.startsWith("rs-file-")) {
+    const file = e.target.files[0], oid = id.slice(8);
+    if (!file) return;
+    U.resizeImage(file, 900, 0.7).then((url) => { (S.rsProof = S.rsProof || {})[oid] = url; const keep = document.getElementById("rs-utr-" + oid)?.value || ""; render(); const n = document.getElementById("rs-utr-" + oid); if (n) n.value = keep; }).catch(() => toast(t("profile.photoFail")));
   } else if (id === "proof-file") {
     const file = e.target.files[0];
     if (!file) return;

@@ -173,7 +173,7 @@ function initAdmin() {
       return `${m} · ` + (p.status === "refunded" ? '<span class="badge delivered">Refunded</span>' : p.status === "void" ? '<span class="badge">No refund needed</span>'
         : `<span class="badge warn">Refund due</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}`);
     }
-    if (p.status === "paid" || o.codCollected) return `${m} · <span class="badge delivered">Payment received</span>`;
+    if (p.status === "paid" || o.codCollected) return "";
     const cash = o.codCollected ? '<span class="badge delivered">Cash collected by delivery partner</span>' : '<span class="badge warn">Cash pending</span>';
     if (p.status === "not_received") return `${m} · <span class="badge cancelled">Payment not received</span> ${cash}${p.method === "upi_now" ? ` UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b>${proofImg(o)}` : ""}`;
     if (p.method === "upi_now") return `${m} · <span class="badge warn">To verify</span> UTR: <b>${p.utr ? esc(p.utr) : "not given"}</b> <span class="muted small">(customer says paid)</span>${proofImg(o)}`;
@@ -181,6 +181,15 @@ function initAdmin() {
   }
 
   const isCash = (o) => { const p = o.payment || {}; return !!o.codCollected || (p.status !== "paid" && (p.method === "cod" || p.method === "upi_delivery" || p.status === "not_received")); };
+  // Two tags under the total: the way the customer pays is outlined, and turns green once the money is really in.
+  function payTags(o) {
+    const p = o.payment || {};
+    const upi = p.method === "upi_now";
+    const upiDone = upi && p.status === "paid";
+    const cashDone = !upi && (p.status === "paid" || !!o.codCollected) && o.status === "delivered";
+    const tag = (label, sel, done) => `<span class="ptag ${sel ? "sel" : ""} ${done ? "done" : ""}">${label}</span>`;
+    return `<div class="ptags">${tag("UPI in advance", upi, upiDone)}${tag("Cash on delivery", !upi, cashDone)}</div>`;
+  }
   function cashBlock(o) {
     if (o.status !== "delivered" || !isCash(o)) return "";
     const v = o.partnerCash || "pending";
@@ -219,7 +228,8 @@ function initAdmin() {
       <div class="mt-s">${(o.items || []).map((i) =>
         `<div class="line"><span>${esc(U.fishTitle(i))} <span class="muted">· ${gramsLabel(i.grams)} × ${rs(i.pricePerKg)}</span></span><span>${rs(i.amount)}</span></div>`).join("")}
         <div class="line"><span class="muted">Delivery</span><span>${rs(o.deliveryCharge)}</span></div>
-        <div class="line tot"><span>Total</span><span>${rs(o.total)}</span></div></div>
+        <div class="line tot"><span>Total</span><span>${rs(o.total)}</span></div>
+        ${cancelled ? "" : payTags(o)}</div>
       <div class="small mt-s">${payLine(o)}</div>
       ${o.rating ? `<div class="small mt-s">Taajify: ${stars(o.rating)}${o.ratingRemark ? " – " + esc(o.ratingRemark) : ""}</div>` : ""}
       ${o.status === "delivered" ? deliveredInfo(o) + cashBlock(o) : ""}
@@ -427,11 +437,13 @@ function initAdmin() {
         const done = (v) => { URL.revokeObjectURL(src); ov.remove(); resolve(v); };
         ov.querySelector("#cb-cancel").onclick = () => done(null);
         ov.querySelector("#cb-ok").onclick = () => {
-          const OUT = 720, k = im.naturalWidth / (im.naturalWidth * base * zoom);
+          const OUT = 900, k = im.naturalWidth / (im.naturalWidth * base * zoom);
           const c = document.createElement("canvas"); c.width = c.height = OUT;
           const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, OUT, OUT);
           g.drawImage(im, -x * k, -y * k, B * k, B * k, 0, 0, OUT, OUT);
-          done(c.toDataURL("image/jpeg", 0.8));
+          let q = 0.88, out = c.toDataURL("image/jpeg", q);
+          while (out.length > 300000 && q > 0.5) { q -= 0.08; out = c.toDataURL("image/jpeg", q); }
+          done(out);
         };
       };
       im.src = src;
@@ -445,7 +457,7 @@ function initAdmin() {
     if (!nameBn) return toast("Enter the Bengali name");
     if (!(price > 0)) return toast("Enter a valid price");
     const images = A.formImgs.filter(Boolean);
-    if (images.join("").length > 900000) return toast("Images are too large, use smaller ones");
+    if (images.join("").length > 950000) return toast("Images are too large, use smaller ones");
     const data = {
       nameBn, nameEn: g("#f-en").value.trim(), pricePerKg: price, category: g("#f-cat").value,
       sizeNote: g("#f-note").value.trim(), minGrams: Number(g("#f-min").value) || 250,
