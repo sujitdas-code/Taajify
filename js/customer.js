@@ -312,7 +312,7 @@ function cardHtml(f) {
   const pill = soon ? `<div class="qpill dis">${t("soon")}</div>` : out ? `<div class="qpill dis">${t("out")}</div>`
     : `<label class="qpill"><select class="qsel" data-act="qsel" data-id="${f.id}">${all.map((g) => `<option value="${g}" ${g === cur ? "selected" : ""}>${gramsLabel(g)}</option>`).join("")}<option value="custom">${t("qty.custom")}…</option></select><i>▾</i></label>`;
   return `<div class="card ${out ? "out" : ""}">
-    <div class="imgwrap"><div class="imgbox" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div>${fab}</div>
+    <div class="imgwrap"><div class="imgol"><div class="imgbox ${fab && !inCart ? "notch" : ""}" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div></div>${fab}</div>
     ${pill}
     <div class="body">
       <div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>

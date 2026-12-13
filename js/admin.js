@@ -184,11 +184,12 @@ function initAdmin() {
   // Two tags under the total: the way the customer pays is outlined, and turns green once the money is really in.
   function payTags(o) {
     const p = o.payment || {};
-    const upi = p.method === "upi_now";
-    const upiDone = upi && p.status === "paid";
-    const cashDone = !upi && (p.status === "paid" || !!o.codCollected) && o.status === "delivered";
-    const tag = (label, sel, done) => `<span class="ptag ${sel ? "sel" : ""} ${done ? "done" : ""}">${label}</span>`;
-    return `<div class="ptags">${tag("UPI in advance", upi, upiDone)}${tag("Cash on delivery", !upi, cashDone)}</div>`;
+    // Only after delivery: the way the money really came in turns green, the other stays grey. Both always sit in a light outline.
+    const delivered = o.status === "delivered";
+    const cashDone = delivered && (!!o.codCollected || (p.status === "paid" && p.method !== "upi_now"));
+    const upiDone = delivered && !cashDone && p.status === "paid" && p.method === "upi_now";
+    const tag = (label, done) => `<span class="ptag ${done ? "done" : ""}">${label}</span>`;
+    return `<div class="ptags">${tag("UPI in advance", upiDone)}${tag("Cash on delivery", cashDone)}</div>`;
   }
   function cashBlock(o) {
     if (o.status !== "delivered" || !isCash(o)) return "";
