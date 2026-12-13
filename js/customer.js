@@ -95,8 +95,37 @@ function go(view) {
   window.scrollTo(0, 0);
 }
 
+// ---------------------------------------------------------------- install button (web only, never inside the installed app)
+const isStandalone = () => (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let deferredInstall = null;
+const INST_KEY = "taajify_install_hidden";
+function instHidden() { try { const v = Number(localStorage.getItem(INST_KEY) || 0); return v && Date.now() - v < 7 * 864e5; } catch (e) { return false; } }
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; updateInstall(); });
+window.addEventListener("appinstalled", () => { deferredInstall = null; updateInstall(); });
+function updateInstall() {
+  let w = document.getElementById("instw");
+  const can = S.user && !isStandalone() && !instHidden() && (deferredInstall || isIOS());
+  if (!can) { if (w) w.remove(); return; }
+  if (!w) {
+    w = document.createElement("div"); w.id = "instw"; w.className = "instw";
+    w.innerHTML = `<span class="instlbl"></span><button class="instbtn" data-act="install" aria-label="install">⬇</button><button class="instx" data-act="install-x" aria-label="close">×</button>`;
+    document.body.appendChild(w);
+  }
+  w.querySelector(".instlbl").textContent = t("inst.btn");
+}
+function iosGuide() {
+  const o = document.createElement("div");
+  o.id = "iosguide"; o.className = "overlay"; o.style.zIndex = 500;
+  o.innerHTML = `<div class="sheet"><h3 style="margin:0">${t("inst.title")}</h3>
+    <ol style="padding-left:20px;line-height:1.6"><li>${t("inst.s1")}</li><li>${t("inst.s2")}</li></ol>
+    <button class="btn block green" data-act="ios-ok">${t("inst.ok")}</button></div><div class="iosarrow">⬇</div>`;
+  document.body.appendChild(o);
+}
+
 function render() {
   const v = S.view;
+  setTimeout(updateInstall, 1500);
   document.body.classList.toggle("prodview", v === "product");
   if (v === "login") $app.innerHTML = loginHtml();
   else if (!S.user) return;
@@ -964,6 +993,12 @@ document.addEventListener("click", (e) => {
       drawSuggest(); drawGrid(); break;
     }
     case "add": openSheet(d.id); break;
+    case "install":
+      if (deferredInstall) { const dp = deferredInstall; deferredInstall = null; dp.prompt(); dp.userChoice.finally(updateInstall); updateInstall(); }
+      else if (isIOS()) iosGuide();
+      break;
+    case "install-x": try { localStorage.setItem(INST_KEY, String(Date.now())); } catch (x) { /* ignore */ } updateInstall(); break;
+    case "ios-ok": document.getElementById("iosguide")?.remove(); break;
     case "resub": resubmit(d.id); break;
     case "share": shareProduct(d.id); break;
     case "fab-add": { const f = S.fish.find((x) => x.id === d.id); if (f) setQty(d.id, (S.qsel || {})[d.id] || qMin(f), el); break; }
