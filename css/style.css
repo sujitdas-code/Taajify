@@ -308,3 +308,8 @@ body.cust.prodview { background: var(--bg); }
 .instbtn { width: auto; height: 36px; border-radius: 999px; background: #0f7a45; padding: 0 16px 0 12px; display: flex; align-items: center; gap: 7px; box-shadow: 0 3px 10px rgba(0,0,0,.25); font-size: 14px; font-weight: 700; color: #fff; }
 .instlbl { background: transparent; color: #fff; padding: 0; border-radius: 0; box-shadow: none; font-size: 14px; font-weight: 700; }
 .instx { top: -8px; right: -6px; width: 18px; height: 18px; background: #fff; color: #111; font-size: 13px; font-weight: 700; line-height: 18px; box-shadow: 0 0 0 2px rgba(255,255,255,.55), 0 1px 6px rgba(0,0,0,.45); }
+
+.instw { width: max-content; max-width: calc(100vw - 28px); }
+.instbtn { white-space: nowrap; flex-direction: row; min-width: 0; width: auto; line-height: 1; }
+.instbtn svg { flex: none; }
+.instlbl { white-space: nowrap; display: inline; }
