@@ -302,3 +302,9 @@ body.cust.prodview { background: var(--bg); }
 .instx { position: absolute; top: -10px; right: -6px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: #fff; color: #555; font-size: 15px; line-height: 1; box-shadow: 0 1px 5px rgba(0,0,0,.25); cursor: pointer; padding: 0; }
 @keyframes instblink { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 .iosarrow { position: fixed; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 34px; color: #fff; animation: instblink 1.2s ease-in-out infinite; pointer-events: none; z-index: 501; }
+
+/* ---- install button v2: one dark-green pill, tiny white close dot with glow ---- */
+.instw { display: block; }
+.instbtn { width: auto; height: 36px; border-radius: 999px; background: #0f7a45; padding: 0 16px 0 12px; display: flex; align-items: center; gap: 7px; box-shadow: 0 3px 10px rgba(0,0,0,.25); font-size: 14px; font-weight: 700; color: #fff; }
+.instlbl { background: transparent; color: #fff; padding: 0; border-radius: 0; box-shadow: none; font-size: 14px; font-weight: 700; }
+.instx { top: -8px; right: -6px; width: 18px; height: 18px; background: #fff; color: #111; font-size: 13px; font-weight: 700; line-height: 18px; box-shadow: 0 0 0 2px rgba(255,255,255,.55), 0 1px 6px rgba(0,0,0,.45); }
