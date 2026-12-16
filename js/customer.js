@@ -306,17 +306,38 @@ function updateHome() {
   drawGrid();
 }
 
-// Category tabs: the selected tab is a white curved shape that slides to the tapped category.
+// Category tabs: every tab is a curved shape with flared feet; the selected one (yellow gradient) slides to the tapped category.
+const CF = 16, CH = 48;
+function tabPath(x, w, top) {
+  const r = 16;
+  return `M${x - CF} ${CH} A${CF} ${CF} 0 0 0 ${x} ${CH - CF} L${x} ${top + r} A${r} ${r} 0 0 1 ${x + r} ${top} L${x + w - r} ${top} A${r} ${r} 0 0 1 ${x + w} ${top + r} L${x + w} ${CH - CF} A${CF} ${CF} 0 0 0 ${x + w + CF} ${CH} Z`;
+}
+function paintCatSel(row, cur) {
+  const p = row.querySelector("#catsel");
+  if (p) p.setAttribute("d", tabPath(cur.x, cur.w, 0));
+}
 function placeCatInd(animate) {
   const row = document.getElementById("cats");
-  const ind = row && row.querySelector(".catind");
+  const svg = row && row.querySelector(".catsvg");
   const on = row && row.querySelector("button.on");
-  if (!ind || !on) return;
-  if (!animate) ind.style.transition = "none";
-  ind.style.width = on.offsetWidth + "px";
-  ind.style.transform = `translateX(${on.offsetLeft}px)`;
-  if (!animate) { void ind.offsetWidth; ind.style.transition = ""; }
-  const l = on.offsetLeft - 16, r = on.offsetLeft + on.offsetWidth + 16;
+  if (!svg || !on) return;
+  const btns = [...row.querySelectorAll("button")];
+  svg.style.width = row.scrollWidth + "px";
+  row.querySelector("#catinact").innerHTML = btns.map((b) => `<path d="${tabPath(b.offsetLeft, b.offsetWidth, 8)}" fill="url(#cgFi)" stroke="url(#cgSi)" stroke-width="1"/>`).join("");
+  const target = { x: on.offsetLeft, w: on.offsetWidth };
+  cancelAnimationFrame(row._raf || 0);
+  if (!animate || !row._cur) { row._cur = target; paintCatSel(row, target); }
+  else {
+    const from = { ...row._cur }, t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / 320), e = 1 - Math.pow(1 - k, 3);
+      row._cur = { x: from.x + (target.x - from.x) * e, w: from.w + (target.w - from.w) * e };
+      paintCatSel(row, row._cur);
+      if (k < 1) row._raf = requestAnimationFrame(step);
+    };
+    row._raf = requestAnimationFrame(step);
+  }
+  const l = on.offsetLeft - 24, r = on.offsetLeft + on.offsetWidth + 24;
   if (l < row.scrollLeft) row.scrollTo({ left: l, behavior: animate ? "smooth" : "auto" });
   else if (r > row.scrollLeft + row.clientWidth) row.scrollTo({ left: r - row.clientWidth, behavior: animate ? "smooth" : "auto" });
 }
@@ -327,7 +348,14 @@ function renderCats() {
   const key = items.map((x) => x[1]).join("|");
   let fresh = false;
   if (row.dataset.key !== key) {
-    row.innerHTML = `<i class="catind"></i>` + items.map(([c, l]) => `<button data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
+    row._cur = null;
+    row.innerHTML = `<svg class="catsvg" height="${CH}"><defs>
+      <linearGradient id="cgFi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+      <linearGradient id="cgSi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0e514f" stop-opacity=".28"/><stop offset=".8" stop-color="#0e514f" stop-opacity="0"/></linearGradient>
+      <linearGradient id="cgFs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe27a"/><stop offset=".55" stop-color="#ffec96" stop-opacity=".6"/><stop offset="1" stop-color="#ffec96" stop-opacity="0"/></linearGradient>
+      <linearGradient id="cgSs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c28a00"/><stop offset=".55" stop-color="#c28a00" stop-opacity=".9"/><stop offset=".95" stop-color="#c28a00" stop-opacity="0"/></linearGradient>
+    </defs><g id="catinact"></g><path id="catsel" fill="url(#cgFs)" stroke="url(#cgSs)" stroke-width="1.5"/></svg>`
+      + items.map(([c, l]) => `<button data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
     row.dataset.key = key;
     fresh = true;
   }
