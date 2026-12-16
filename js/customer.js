@@ -236,8 +236,8 @@ function homeHtml() {
       <div id="suggest" class="suggest hidden"></div>
     </div>
     <div class="catlabel">${t("cat.label")}</div>
-    <div id="cats" class="cats"></div>
-    <div id="grid" class="grid"></div>`;
+    <div id="cats" class="cattabs"></div>
+    <div class="gpanel"><div id="grid" class="grid"></div></div>`;
 }
 
 function bannerHtml() {
@@ -302,13 +302,39 @@ function updateHome() {
       bEl.dataset.sig = (S.settings.banners || []).join("|").length + ":" + nh.length;
     }
   }
-  const catsEl = document.getElementById("cats");
-  if (catsEl) {
-    catsEl.innerHTML = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])]
-      .map(([c, l]) => `<button class="chip ${S.cat === c ? "on" : ""}" data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
-  }
+  renderCats();
   drawGrid();
 }
+
+// Category tabs: the selected tab is a white curved shape that slides to the tapped category.
+function placeCatInd(animate) {
+  const row = document.getElementById("cats");
+  const ind = row && row.querySelector(".catind");
+  const on = row && row.querySelector("button.on");
+  if (!ind || !on) return;
+  if (!animate) ind.style.transition = "none";
+  ind.style.width = on.offsetWidth + "px";
+  ind.style.transform = `translateX(${on.offsetLeft}px)`;
+  if (!animate) { void ind.offsetWidth; ind.style.transition = ""; }
+  const l = on.offsetLeft - 16, r = on.offsetLeft + on.offsetWidth + 16;
+  if (l < row.scrollLeft) row.scrollTo({ left: l, behavior: animate ? "smooth" : "auto" });
+  else if (r > row.scrollLeft + row.clientWidth) row.scrollTo({ left: r - row.clientWidth, behavior: animate ? "smooth" : "auto" });
+}
+function renderCats() {
+  const row = document.getElementById("cats");
+  if (!row) return;
+  const items = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])];
+  const key = items.map((x) => x[1]).join("|");
+  let fresh = false;
+  if (row.dataset.key !== key) {
+    row.innerHTML = `<i class="catind"></i>` + items.map(([c, l]) => `<button data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
+    row.dataset.key = key;
+    fresh = true;
+  }
+  row.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.cat));
+  placeCatInd(!fresh);
+}
+window.addEventListener("resize", () => placeCatInd(false));
 
 function drawGrid() {
   const el = document.getElementById("grid");
