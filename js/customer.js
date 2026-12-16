@@ -130,6 +130,7 @@ function render() {
   if (v === "login") $app.innerHTML = loginHtml();
   else if (!S.user) return;
   else if (v === "home") $app.innerHTML = homeHtml();
+  else if (v === "wish") $app.innerHTML = wishHtml();
   else if (v === "cart") $app.innerHTML = cartHtml();
   else if (v === "orders") $app.innerHTML = ordersHtml();
   else if (v === "profile") $app.innerHTML = profileHtml();
@@ -143,7 +144,7 @@ function render() {
 // Called when Firestore data changes: avoid clobbering what the user is typing.
 function refresh() {
   if (S.view === "home") { updateHome(); renderNav(); return; }
-  if (!["cart", "orders", "product"].includes(S.view)) { renderNav(); return; }
+  if (!["cart", "orders", "product", "wish"].includes(S.view)) { renderNav(); return; }
   const a = document.activeElement;
   if (a && ["INPUT", "TEXTAREA"].includes(a.tagName) && $app.contains(a)) return;
   render();
@@ -153,7 +154,7 @@ function renderNav() {
   const hide = !S.user || S.view === "login" || (S.view === "address" && !S.profile?.address);
   if (hide) { $nav.innerHTML = ""; return; }
   const n = S.cart.length;
-  const items = [["home", "🏠", t("nav.home")], ["cart", "🛒", t("nav.cart")], ["orders", "📦", t("nav.orders")], ["profile", "👤", t("nav.profile")]];
+  const items = [["home", "🏠", t("nav.home")], ["wish", "♡", t("nav.wish")], ["cart", "🛒", t("nav.cart")], ["orders", "📦", t("nav.orders")], ["profile", "👤", t("nav.profile")]];
   $nav.innerHTML = `<div class="nav"><div class="in">${items.map(([v, i, l]) =>
     `<button data-act="nav" data-v="${v}" class="${(S.view === "product" ? "home" : S.view) === v ? "on" : ""}"><b>${i}</b>${l}${v === "cart" && n ? `<span class="cnt">${n}</span>` : ""}</button>`
   ).join("")}</div></div>`;
@@ -332,16 +333,19 @@ function cardHtml(f) {
   const inCart = S.cart.find((c) => c.fishId === f.id);
   const out = f.available === false;
   const soon = catSoon(f);
+  const unavailable = out || soon;
   const opts = U.qtyOptions(f).slice(0, 3);
   const cur = inCart ? inCart.grams : (S.qsel || {})[f.id] || opts[0];
   const all = [...new Set([...opts, cur])].sort((a, b) => a - b);
-  const fab = soon || out ? "" : inCart
+  const fab = unavailable ? `<div class="fabpill">${t(soon ? "soon" : "out")}</div>` : inCart
     ? `<div class="fab open ${S.popId === f.id ? "pop" : ""}"><button data-act="fab-minus" data-id="${f.id}" aria-label="-">−</button><span>${gramsLabel(inCart.grams)}</span><button data-act="fab-plus" data-id="${f.id}" aria-label="+">+</button></div>`
     : `<button class="fab" data-act="fab-add" data-id="${f.id}" aria-label="${t("add")}">+</button>`;
-  const pill = soon ? `<div class="qpill dis">${t("soon")}</div>` : out ? `<div class="qpill dis">${t("out")}</div>`
+  const pill = unavailable ? `<label class="qpill dis"><select disabled><option>${gramsLabel(opts[0])}</option></select><i>▾</i></label>`
     : `<label class="qpill"><select class="qsel" data-act="qsel" data-id="${f.id}">${all.map((g) => `<option value="${g}" ${g === cur ? "selected" : ""}>${gramsLabel(g)}</option>`).join("")}<option value="custom">${t("qty.custom")}…</option></select><i>▾</i></label>`;
-  return `<div class="card ${out ? "out" : ""}">
-    <div class="imgwrap"><div class="imgol"><div class="imgbox ${fab && !inCart ? "notch" : ""}" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div></div>${fab}</div>
+  const wished = isWished(f.id);
+  return `<div class="card ${unavailable ? "dim" : ""}">
+    <div class="imgwrap"><div class="imgol"><div class="imgbox ${unavailable ? "notchp" : inCart ? "" : "notch"}" data-act="open" data-id="${f.id}">${imgsHtml(f)}</div></div>
+      <button class="heart ${wished ? "on" : ""}" data-act="wish" data-id="${f.id}" aria-label="${t("nav.wish")}">${wished ? "♥" : "♡"}</button>${fab}</div>
     ${pill}
     <div class="body">
       <div class="pr">${rs(f.pricePerKg)}<small>${t("perKg")}</small></div>
@@ -349,6 +353,33 @@ function cardHtml(f) {
       ${f.sizeNote ? `<div class="note">${esc(f.sizeNote)}</div>` : ""}
       ${ratingLine(f.id)}
     </div></div>`;
+}
+
+// ---------------------------------------------------------------- wishlist (stored on the customer's own user document)
+const isWished = (id) => (S.profile?.wishlist || []).includes(id);
+function wishHtml() {
+  const list = (S.profile?.wishlist || []).map((id) => S.fish.find((f) => f.id === id)).filter(Boolean);
+  return `<div class="topbar"><h2 style="margin:0">${t("wish.title")}</h2></div>
+    ${list.length ? `<div class="grid">${list.map(cardHtml).join("")}</div>` : `<div class="box center muted">${t("wish.empty")}</div>`}`;
+}
+let snackTimer = null;
+function snack(msg, actLabel, actName) {
+  let el = document.getElementById("snack");
+  if (!el) { el = document.createElement("div"); el.id = "snack"; el.className = "snack"; document.body.appendChild(el); }
+  el.innerHTML = `<span>${msg}</span><button data-act="${actName}">${actLabel}</button>`;
+  el.classList.add("show");
+  clearTimeout(snackTimer);
+  snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
+}
+async function toggleWish(id, fromEl) {
+  if (!S.user) return;
+  const cur = S.profile?.wishlist || [];
+  const adding = !cur.includes(id);
+  const next = adding ? [...cur, id].slice(-200) : cur.filter((x) => x !== id);
+  S.profile = { ...S.profile, wishlist: next };
+  if (adding) { flyTo(fromEl, '#navwrap [data-v="wish"]', "♥"); snack(t("wish.added"), t("wish.view"), "wish-view"); }
+  if (S.view === "home") drawGrid(); else render();
+  try { await updateDoc(doc(db, "users", S.user.uid), { wishlist: next }); } catch (e) { console.error(e); }
 }
 
 async function shareProduct(id) {
@@ -363,15 +394,16 @@ async function shareProduct(id) {
 }
 
 // Fly a small copy of the product photo into the cart tab.
-function flyToCart(fromEl) {
+function flyToCart(fromEl) { flyTo(fromEl, '#navwrap [data-v="cart"]', "🐟", true); }
+function flyTo(fromEl, selector, glyph, withPhoto) {
   try {
-    const target = document.querySelector('#navwrap [data-v="cart"]');
+    const target = document.querySelector(selector);
     const card = fromEl && fromEl.closest(".card, .pimg, .box");
-    const img = card && card.querySelector("img");
+    const img = withPhoto && card && card.querySelector("img");
     if (!target || !fromEl) return;
     const a = fromEl.getBoundingClientRect(), b = target.getBoundingClientRect();
     const el = document.createElement(img ? "img" : "div");
-    if (img) el.src = img.src; else el.textContent = "🐟";
+    if (img) el.src = img.src; else { el.textContent = glyph; el.style.color = "#e0245e"; }
     el.className = "flyer";
     el.style.cssText = `left:${a.left + a.width / 2 - 22}px;top:${a.top + a.height / 2 - 22}px`;
     document.body.appendChild(el);
@@ -993,6 +1025,8 @@ document.addEventListener("click", (e) => {
       drawSuggest(); drawGrid(); break;
     }
     case "add": openSheet(d.id); break;
+    case "wish": toggleWish(d.id, el); break;
+    case "wish-view": document.getElementById("snack")?.classList.remove("show"); go("wish"); break;
     case "install":
       if (deferredInstall) { const dp = deferredInstall; deferredInstall = null; dp.prompt(); dp.userChoice.finally(updateInstall); updateInstall(); }
       else if (isIOS()) iosGuide();

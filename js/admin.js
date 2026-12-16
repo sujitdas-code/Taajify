@@ -47,7 +47,7 @@ function initAdmin() {
     tab: "orders", date: defaultDate(),
     orders: [], fish: [], settings: { ...U.DEFAULT_SETTINGS }, partners: [], cancelled: [],
     dirty: false, orderUnsub: null, unsubs: [],
-    future: [], futureFrom: U.addDays(U.firstBookingDate(), 1), fPick: "", futureUnsub: null, formImgs: [],
+    pdocs: {}, future: [], futureFrom: U.addDays(U.firstBookingDate(), 1), fPick: "", futureUnsub: null, formImgs: [],
     dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish"
   };
 
@@ -88,6 +88,11 @@ function initAdmin() {
   A.unsubs.push(onSnapshot(query(collection(db, "roles"), where("role", "==", "delivery")), (s) => {
     A.partners = s.docs.map((d) => ({ id: d.id, ...d.data() }));
     softRender();
+  }, err));
+  A.unsubs.push(onSnapshot(collection(db, "partnerDocs"), (s) => {
+    A.pdocs = {};
+    s.docs.forEach((d) => { A.pdocs[d.id] = d.data(); });
+    if (A.tab === "partners") softRender();
   }, err));
   A.unsubs.push(onSnapshot(query(collection(db, "orders"), where("status", "==", "cancelled")), (s) => {
     A.cancelled = s.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -495,8 +500,25 @@ function initAdmin() {
         ${A.partners.length ? A.partners.map((p) => `<div class="fishrow">
           <div class="grow"><b>${esc(p.name)}</b> <span class="muted">${esc(p.phone || "")}</span></div>
           <span class="badge ${p.active === false ? "cancelled" : ""}">${p.active === false ? "Disabled" : "Active"}</span>
-          <button class="btn sm ghost" data-act="partner-toggle" data-id="${p.id}">${p.active === false ? "Enable" : "Disable"}</button></div>`).join("")
+          <button class="btn sm ghost" data-act="partner-toggle" data-id="${p.id}">${p.active === false ? "Enable" : "Disable"}</button></div>
+          ${partnerDocs(p)}`).join("")
           : '<div class="muted">No partners yet</div>'}</div>`;
+  }
+
+  const DOC_TYPES = [["aadhaar", "Aadhaar card"], ["voter", "Voter card"], ["pan", "PAN card"]];
+  function partnerDocs(p) {
+    const d = A.pdocs[p.id] || {};
+    return `<div class="pdocs">${DOC_TYPES.map(([k, label]) => `<div class="pdoc"><div class="small"><b>${label}</b></div>
+      ${d[k] ? `<img src="${esc(d[k])}" alt="${label}" data-act="pdoc-view" data-id="${p.id}" data-k="${k}"><div class="row"><label class="btn sm ghost">Replace<input type="file" accept="image/*" hidden data-pdoc="${p.id}|${k}"></label><button class="btn sm ghost" data-act="pdoc-del" data-id="${p.id}" data-k="${k}">Remove</button></div>`
+        : `<label class="btn sm light">Upload photo<input type="file" accept="image/*" hidden data-pdoc="${p.id}|${k}"></label>`}</div>`).join("")}</div>`;
+  }
+  async function savePartnerDoc(uid, k, file) {
+    try {
+      let url = await U.resizeImage(file, 1100, 0.7);
+      if (url.length > 330000) url = await U.resizeImage(file, 900, 0.55);
+      await setDoc(doc(db, "partnerDocs", uid), { [k]: url, updatedAt: serverTimestamp() }, { merge: true });
+      toast("Saved");
+    } catch (e) { console.error(e); toast("Could not save the photo"); }
   }
 
   async function addPartner() {
@@ -804,6 +826,19 @@ function initAdmin() {
       case "catstat":
         setDoc(doc(db, "settings", "app"), { catStatus: { [d.k]: d.v } }, { merge: true }).catch(() => toast("Could not save"));
         break;
+      case "pdoc-view": {
+        const src = (A.pdocs[d.id] || {})[d.k];
+        if (!src) break;
+        const ov = document.createElement("div");
+        ov.className = "overlay";
+        ov.innerHTML = `<div class="sheet" style="text-align:center"><img src="${esc(src)}" style="max-width:100%;max-height:75vh" alt=""><div class="mt"><button class="btn ghost">Close</button></div></div>`;
+        ov.addEventListener("click", () => ov.remove());
+        document.body.appendChild(ov);
+        break;
+      }
+      case "pdoc-del":
+        if (confirm("Remove this photo?")) setDoc(doc(db, "partnerDocs", d.id), { [d.k]: "" }, { merge: true }).catch((e) => { console.error(e); toast("Could not remove"); });
+        break;
       case "proof": {
         const o = find(d.id);
         if (!o?.payment?.proof) break;
@@ -838,6 +873,7 @@ function initAdmin() {
     if (t.id === "date" && t.value) { setDate(t.value); return; }
     if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
     if (t.id && t.id.startsWith("bn-") && t.files && t.files[0]) { addBanner(Number(t.id.slice(3)), t.files[0]); return; }
+    if (t.dataset && t.dataset.pdoc && t.files && t.files[0]) { const [uid, k] = t.dataset.pdoc.split("|"); savePartnerDoc(uid, k, t.files[0]); return; }
     if (t.id === "fdate") { A.fPick = t.value || ""; render(); return; }
     const d = t.dataset || {};
     if (d.act === "status") setStatus(d.id, t.value);
