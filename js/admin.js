@@ -613,10 +613,11 @@ function initAdmin() {
           ${im ? `<button type="button" class="btn sm ghost" data-act="catphoto-clear" data-k="${k}">Remove</button>` : ""}</div></div>`; }).join("")}</div>
       <div class="box mt-s"><h3>Category colours</h3>
         <div class="muted small">Colours of the selected category tab on the customer home page.</div>
-        <div class="row mt-s"><label class="grow">Fill (inside the shape)<br><input type="color" id="cc-fill" value="${A.settings.catFill || "#e9f4fc"}" style="width:64px;height:36px;padding:2px"></label>
+        <div class="row wrap mt-s"><label class="grow">Fill (inside the shape)<br><input type="color" id="cc-fill" value="${A.settings.catFill || "#e9f4fc"}" style="width:64px;height:36px;padding:2px"></label>
         <label class="grow">Outline (thin line)<br><input type="color" id="cc-line" value="${A.settings.catLine || "#86bde6"}" style="width:64px;height:36px;padding:2px"></label>
+        <label class="grow">Main colour (home page top)<br><input type="color" id="cc-main" value="${/^#[0-9a-fA-F]{6}$/.test(A.settings.themeTop || "") ? A.settings.themeTop : "#d9f0d4"}" style="width:64px;height:36px;padding:2px"></label>
         <label class="grow">Items background<br><input type="color" id="cc-bg" value="${A.settings.catBg || "#e9f4fc"}" style="width:64px;height:36px;padding:2px"></label></div>
-        <div class="muted small mt-s">Fill fades from deep (top of the tab) to light, then the items background starts light and gets deeper towards the bottom.</div>
+        <div class="muted small mt-s">Main colour fades from deep at the top of the home page to the page background going down. Fill fades from deep (top of the tab) to light, then the items background starts light and gets deeper towards the bottom.</div>
         <button type="button" class="btn sm ghost mt-s" data-act="catcolor-reset">Reset colours</button></div>`;
   }
 
@@ -645,13 +646,6 @@ function initAdmin() {
           <div class="grow"><label class="f">Centre longitude</label><input id="s-lng" type="number" step="any" value="${s.centerLng}"></div></div>
         <button class="btn sm ghost mt-s" data-act="center-here">📍 Set centre from my current location</button>
         <button class="btn green block mt" data-act="settings-save">Save</button></div>
-      <div class="box"><h3>Home page colour</h3>
-        <div class="muted small">Top colour of the customer home page. It fades to white going down.</div>
-        <div class="row mt-s">
-          <input id="s-theme" type="color" value="${/^#[0-9a-fA-F]{6}$/.test(s.themeTop || "") ? s.themeTop : "#d9f0d4"}" style="width:64px;height:44px;padding:2px">
-          <button class="btn sm green" data-act="theme-save">Save colour</button>
-          <button class="btn sm ghost" data-act="theme-reset">Reset</button>
-        </div></div>
       <div class="box"><h3>Home banner photos</h3>
         <div class="muted small">Up to 3 photos. They slide on the customer home page above the search box. No photo = no banner. A wide photo (about 16:7) looks best.</div>
         ${[0, 1, 2].map((n) => { const im = (s.banners || [])[n] || ""; return `<div class="photoslot">
@@ -838,18 +832,12 @@ function initAdmin() {
       case "void":
         if (confirm("Mark as no refund needed?")) updateDoc(doc(db, "orders", d.id), { "payment.status": "void" }).catch(() => toast("Could not save"));
         break;
-      case "theme-save":
-        setDoc(doc(db, "settings", "app"), { themeTop: document.getElementById("s-theme").value }, { merge: true }).then(() => toast("Colour saved")).catch(() => toast("Could not save"));
-        break;
-      case "theme-reset":
-        setDoc(doc(db, "settings", "app"), { themeTop: "" }, { merge: true }).then(() => toast("Colour reset")).catch(() => toast("Could not save"));
-        break;
       case "csv": downloadCsv(A.orders, A.date); break;
       case "csv-del": downloadCsv(A.delivered.filter((o) => o.status === "delivered"), A.dDate); break;
       case "dshift": A.dDate = U.addDays(A.dDate, Number(d.n)); subDelivered(); render(); break;
       case "dtoday": A.dDate = U.istDate(0); subDelivered(); render(); break;
       case "mcat": A.mCat = d.v; render(); break;
-      case "catcolor-reset": saveCatColor({ catFill: "#e9f4fc", catLine: "#86bde6", catBg: "#e9f4fc" }); break;
+      case "catcolor-reset": saveCatColor({ catFill: "#e9f4fc", catLine: "#86bde6", catBg: "#e9f4fc", themeTop: "" }); break;
       case "catphoto-clear": saveCatPhoto(d.k, ""); break;
       case "banner-clear": saveBanner(Number(d.n), ""); break;
       case "catstat":
@@ -902,6 +890,7 @@ function initAdmin() {
     if (t.id === "date" && t.value) { setDate(t.value); return; }
     if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
     if (t.id === "cc-fill") { saveCatColor({ catFill: t.value }); return; }
+    if (t.id === "cc-main") { saveCatColor({ themeTop: t.value }); return; }
     if (t.id === "cc-bg") { saveCatColor({ catBg: t.value }); return; }
     if (t.id === "cc-line") { saveCatColor({ catLine: t.value }); return; }
     if (t.id && t.id.startsWith("cp-") && t.files && t.files[0]) { addCatPhoto(t.id.slice(3), t.files[0]); return; }
