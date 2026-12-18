@@ -408,7 +408,7 @@ function initAdmin() {
   }
 
   // Square crop: drag the photo to move it, slider to zoom. Returns a 720x720 JPEG data URL (or null if cancelled).
-  function cropPhoto(file) {
+  function cropPhoto(file, opt = {}) {
     return new Promise((resolve, reject) => {
       const src = URL.createObjectURL(file);
       const im = new Image();
@@ -417,8 +417,8 @@ function initAdmin() {
         const ov = document.createElement("div");
         ov.className = "overlay"; ov.style.zIndex = 400;
         ov.innerHTML = `<div class="sheet"><h3 style="margin:0">Adjust photo</h3>
-          <div class="muted small">Drag to move, slider to zoom. This square is what customers see.</div>
-          <div class="cropbox" id="cb"><img id="cbi" src="${src}" alt="" draggable="false"></div>
+          <div class="muted small">Drag to move, slider to zoom. ${opt.round ? "This circle" : "This square"} is what customers see.</div>
+          <div class="cropbox${opt.round ? " round" : ""}" id="cb"><img id="cbi" src="${src}" alt="" draggable="false"></div>
           <input type="range" id="cbz" min="100" max="300" value="100" style="width:100%">
           <div class="row mt"><button class="btn ghost" id="cb-cancel">Cancel</button><button class="btn green grow" id="cb-ok">Use photo</button></div></div>`;
         document.body.appendChild(ov);
@@ -443,12 +443,12 @@ function initAdmin() {
         const done = (v) => { URL.revokeObjectURL(src); ov.remove(); resolve(v); };
         ov.querySelector("#cb-cancel").onclick = () => done(null);
         ov.querySelector("#cb-ok").onclick = () => {
-          const OUT = 900, k = im.naturalWidth / (im.naturalWidth * base * zoom);
+          const OUT = opt.out || 900, k = im.naturalWidth / (im.naturalWidth * base * zoom);
           const c = document.createElement("canvas"); c.width = c.height = OUT;
           const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, OUT, OUT);
           g.drawImage(im, -x * k, -y * k, B * k, B * k, 0, 0, OUT, OUT);
           let q = 0.88, out = c.toDataURL("image/jpeg", q);
-          while (out.length > 300000 && q > 0.5) { q -= 0.08; out = c.toDataURL("image/jpeg", q); }
+          while (out.length > (opt.maxLen || 300000) && q > 0.5) { q -= 0.08; out = c.toDataURL("image/jpeg", q); }
           done(out);
         };
       };
@@ -610,7 +610,12 @@ function initAdmin() {
         ${[["all", "All"], ...Object.entries(CATEGORIES)].map(([k, l]) => { const im = (A.settings.catPhotos || {})[k] || ""; return `<div class="photoslot">
           ${im ? `<img class="thumb" style="width:52px;height:52px;border-radius:50%;object-fit:cover" src="${esc(im)}" alt="">` : '<div class="thumb" style="width:52px;height:52px;border-radius:50%"></div>'}
           <div><b>${l}</b><br><input id="cp-${k}" type="file" accept="image/*" style="width:96px;font-size:11px">
-          ${im ? `<button type="button" class="btn sm ghost" data-act="catphoto-clear" data-k="${k}">Remove</button>` : ""}</div></div>`; }).join("")}</div>`;
+          ${im ? `<button type="button" class="btn sm ghost" data-act="catphoto-clear" data-k="${k}">Remove</button>` : ""}</div></div>`; }).join("")}</div>
+      <div class="box mt-s"><h3>Category colours</h3>
+        <div class="muted small">Colours of the selected category tab on the customer home page.</div>
+        <div class="row mt-s"><label class="grow">Fill (inside the shape)<br><input type="color" id="cc-fill" value="${A.settings.catFill || "#e9f4fc"}" style="width:64px;height:36px;padding:2px"></label>
+        <label class="grow">Outline (thin line)<br><input type="color" id="cc-line" value="${A.settings.catLine || "#86bde6"}" style="width:64px;height:36px;padding:2px"></label></div>
+        <button type="button" class="btn sm ghost mt-s" data-act="catcolor-reset">Reset colours</button></div>`;
   }
 
   // ------------------------------------------------------------ cancelled tab
@@ -683,12 +688,19 @@ function initAdmin() {
   async function addBanner(n, file) {
     try { saveBanner(n, await U.resizeImage(file, 1000, 0.75)); } catch (e) { toast("Could not read the image"); }
   }
+  async function saveCatColor(data) {
+    try { await setDoc(doc(db, "settings", "app"), data, { merge: true }); toast("Colour saved"); }
+    catch (e) { console.error(e); toast("Could not save"); }
+  }
   async function saveCatPhoto(k, url) {
     try { await setDoc(doc(db, "settings", "app"), { catPhotos: { [k]: url } }, { merge: true }); toast("Photo saved"); }
     catch (e) { console.error(e); toast("Could not save"); }
   }
   async function addCatPhoto(k, file) {
-    try { saveCatPhoto(k, await U.resizeImage(file, 160, 0.8)); } catch (e) { toast("Could not read the image"); }
+    try {
+      const url = await cropPhoto(file, { round: true, out: 240, maxLen: 40000 });
+      if (url) saveCatPhoto(k, url);
+    } catch (e) { toast("Could not read the image"); }
   }
   async function setClosedDates(list) {
     try { await setDoc(doc(db, "settings", "app"), { closedDates: list }, { merge: true }); }
@@ -835,6 +847,7 @@ function initAdmin() {
       case "dshift": A.dDate = U.addDays(A.dDate, Number(d.n)); subDelivered(); render(); break;
       case "dtoday": A.dDate = U.istDate(0); subDelivered(); render(); break;
       case "mcat": A.mCat = d.v; render(); break;
+      case "catcolor-reset": saveCatColor({ catFill: "#e9f4fc", catLine: "#86bde6" }); break;
       case "catphoto-clear": saveCatPhoto(d.k, ""); break;
       case "banner-clear": saveBanner(Number(d.n), ""); break;
       case "catstat":
@@ -886,6 +899,8 @@ function initAdmin() {
     const t = e.target;
     if (t.id === "date" && t.value) { setDate(t.value); return; }
     if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
+    if (t.id === "cc-fill") { saveCatColor({ catFill: t.value }); return; }
+    if (t.id === "cc-line") { saveCatColor({ catLine: t.value }); return; }
     if (t.id && t.id.startsWith("cp-") && t.files && t.files[0]) { addCatPhoto(t.id.slice(3), t.files[0]); return; }
     if (t.id && t.id.startsWith("bn-") && t.files && t.files[0]) { addBanner(Number(t.id.slice(3)), t.files[0]); return; }
     if (t.dataset && t.dataset.pdoc && t.files && t.files[0]) { const [uid, k] = t.dataset.pdoc.split("|"); savePartnerDoc(uid, k, t.files[0]); return; }
