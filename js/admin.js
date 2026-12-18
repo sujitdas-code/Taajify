@@ -614,7 +614,9 @@ function initAdmin() {
       <div class="box mt-s"><h3>Category colours</h3>
         <div class="muted small">Colours of the selected category tab on the customer home page.</div>
         <div class="row mt-s"><label class="grow">Fill (inside the shape)<br><input type="color" id="cc-fill" value="${A.settings.catFill || "#e9f4fc"}" style="width:64px;height:36px;padding:2px"></label>
-        <label class="grow">Outline (thin line)<br><input type="color" id="cc-line" value="${A.settings.catLine || "#86bde6"}" style="width:64px;height:36px;padding:2px"></label></div>
+        <label class="grow">Outline (thin line)<br><input type="color" id="cc-line" value="${A.settings.catLine || "#86bde6"}" style="width:64px;height:36px;padding:2px"></label>
+        <label class="grow">Items background<br><input type="color" id="cc-bg" value="${A.settings.catBg || "#e9f4fc"}" style="width:64px;height:36px;padding:2px"></label></div>
+        <div class="muted small mt-s">Fill fades from deep (top of the tab) to light, then the items background starts light and gets deeper towards the bottom.</div>
         <button type="button" class="btn sm ghost mt-s" data-act="catcolor-reset">Reset colours</button></div>`;
   }
 
@@ -847,7 +849,7 @@ function initAdmin() {
       case "dshift": A.dDate = U.addDays(A.dDate, Number(d.n)); subDelivered(); render(); break;
       case "dtoday": A.dDate = U.istDate(0); subDelivered(); render(); break;
       case "mcat": A.mCat = d.v; render(); break;
-      case "catcolor-reset": saveCatColor({ catFill: "#e9f4fc", catLine: "#86bde6" }); break;
+      case "catcolor-reset": saveCatColor({ catFill: "#e9f4fc", catLine: "#86bde6", catBg: "#e9f4fc" }); break;
       case "catphoto-clear": saveCatPhoto(d.k, ""); break;
       case "banner-clear": saveBanner(Number(d.n), ""); break;
       case "catstat":
@@ -900,6 +902,7 @@ function initAdmin() {
     if (t.id === "date" && t.value) { setDate(t.value); return; }
     if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
     if (t.id === "cc-fill") { saveCatColor({ catFill: t.value }); return; }
+    if (t.id === "cc-bg") { saveCatColor({ catBg: t.value }); return; }
     if (t.id === "cc-line") { saveCatColor({ catLine: t.value }); return; }
     if (t.id && t.id.startsWith("cp-") && t.files && t.files[0]) { addCatPhoto(t.id.slice(3), t.files[0]); return; }
     if (t.id && t.id.startsWith("bn-") && t.files && t.files[0]) { addBanner(Number(t.id.slice(3)), t.files[0]); return; }

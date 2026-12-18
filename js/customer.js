@@ -362,17 +362,20 @@ function renderCats() {
   const photos = S.settings.catPhotos || {};
   const fill = /^#[0-9a-f]{6}$/i.test(S.settings.catFill || "") ? S.settings.catFill : "#e9f4fc";
   const line = /^#[0-9a-f]{6}$/i.test(S.settings.catLine || "") ? S.settings.catLine : "#86bde6";
+  const bg = /^#[0-9a-f]{6}$/i.test(S.settings.catBg || "") ? S.settings.catBg : "#e9f4fc";
+  const mix = (h, o, k) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) * (1 - k) + parseInt(o.slice(i, i + 2), 16) * k).toString(16).padStart(2, "0")).join("");
+  const light = mix(fill, "#ffffff", 0.85);
   const dk = (h, k) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) * (1 - k)).toString(16).padStart(2, "0")).join("");
   row._ina = S.settings.catFill ? dk(fill, 0.1) : "#cfe5f5";
   const gp = document.querySelector(".gpanel");
-  if (gp) gp.style.background = fill;
+  if (gp) gp.style.background = `linear-gradient(180deg, ${light}, ${bg})`;
   const items = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])];
-  const key = items.map((x) => x[1]).join("|") + "|" + items.map((x) => (photos[x[0]] || "").length).join(",") + fill + line;
+  const key = items.map((x) => x[1]).join("|") + "|" + items.map((x) => (photos[x[0]] || "").length).join(",") + fill + line + bg;
   let fresh = false;
   if (row.dataset.key !== key) {
     row._cur = null;
     row.innerHTML = `<svg class="catsvg" height="${CH}"><g id="catinact"></g>
-      <path id="catselfill" fill="${fill}" stroke="none"/><path id="catselline" fill="none" stroke="${line}" stroke-width="1.5"/></svg>`
+      <defs><linearGradient id="cgSel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${fill}"/><stop offset="1" stop-color="${light}"/></linearGradient></defs><path id="catselfill" fill="url(#cgSel)" stroke="none"/><path id="catselline" fill="none" stroke="${line}" stroke-width="1.5"/></svg>`
       + items.map(([c, l]) => `<button data-act="cat" data-v="${c}"><span class="ci">${photos[c] ? `<img src="${esc(photos[c])}" alt="">` : CAT_EMOJI[c] || "•"}</span><span class="cl">${esc(l)}</span></button>`).join("");
     row.dataset.key = key;
     fresh = true;
