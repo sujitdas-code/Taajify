@@ -604,7 +604,13 @@ function initAdmin() {
             <button class="chip ${soon ? "on" : ""}" data-act="catstat" data-k="${k}" data-v="soon">Coming soon</button>
           </div></div>`;
       }).join("")}
-      <div class="muted small mt-s">Order live: customers can add the items to the cart. Coming soon: every item of that category shows a grey "Coming soon" button.</div>`;
+      <div class="muted small mt-s">Order live: customers can add the items to the cart. Coming soon: every item of that category shows a grey "Coming soon" button.</div>
+      <div class="box mt-s"><h3>Category photos</h3>
+        <div class="muted small">The round photo shown on the left of each category tab on the customer home page. No photo = a small icon.</div>
+        ${[["all", "All"], ...Object.entries(CATEGORIES)].map(([k, l]) => { const im = (A.settings.catPhotos || {})[k] || ""; return `<div class="photoslot">
+          ${im ? `<img class="thumb" style="width:52px;height:52px;border-radius:50%;object-fit:cover" src="${esc(im)}" alt="">` : '<div class="thumb" style="width:52px;height:52px;border-radius:50%"></div>'}
+          <div><b>${l}</b><br><input id="cp-${k}" type="file" accept="image/*" style="width:96px;font-size:11px">
+          ${im ? `<button type="button" class="btn sm ghost" data-act="catphoto-clear" data-k="${k}">Remove</button>` : ""}</div></div>`; }).join("")}</div>`;
   }
 
   // ------------------------------------------------------------ cancelled tab
@@ -676,6 +682,13 @@ function initAdmin() {
   }
   async function addBanner(n, file) {
     try { saveBanner(n, await U.resizeImage(file, 1000, 0.75)); } catch (e) { toast("Could not read the image"); }
+  }
+  async function saveCatPhoto(k, url) {
+    try { await setDoc(doc(db, "settings", "app"), { catPhotos: { [k]: url } }, { merge: true }); toast("Photo saved"); }
+    catch (e) { console.error(e); toast("Could not save"); }
+  }
+  async function addCatPhoto(k, file) {
+    try { saveCatPhoto(k, await U.resizeImage(file, 160, 0.8)); } catch (e) { toast("Could not read the image"); }
   }
   async function setClosedDates(list) {
     try { await setDoc(doc(db, "settings", "app"), { closedDates: list }, { merge: true }); }
@@ -822,6 +835,7 @@ function initAdmin() {
       case "dshift": A.dDate = U.addDays(A.dDate, Number(d.n)); subDelivered(); render(); break;
       case "dtoday": A.dDate = U.istDate(0); subDelivered(); render(); break;
       case "mcat": A.mCat = d.v; render(); break;
+      case "catphoto-clear": saveCatPhoto(d.k, ""); break;
       case "banner-clear": saveBanner(Number(d.n), ""); break;
       case "catstat":
         setDoc(doc(db, "settings", "app"), { catStatus: { [d.k]: d.v } }, { merge: true }).catch(() => toast("Could not save"));
@@ -872,6 +886,7 @@ function initAdmin() {
     const t = e.target;
     if (t.id === "date" && t.value) { setDate(t.value); return; }
     if (t.id === "ddate" && t.value) { A.dDate = t.value; subDelivered(); render(); return; }
+    if (t.id && t.id.startsWith("cp-") && t.files && t.files[0]) { addCatPhoto(t.id.slice(3), t.files[0]); return; }
     if (t.id && t.id.startsWith("bn-") && t.files && t.files[0]) { addBanner(Number(t.id.slice(3)), t.files[0]); return; }
     if (t.dataset && t.dataset.pdoc && t.files && t.files[0]) { const [uid, k] = t.dataset.pdoc.split("|"); savePartnerDoc(uid, k, t.files[0]); return; }
     if (t.id === "fdate") { A.fPick = t.value || ""; render(); return; }

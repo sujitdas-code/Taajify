@@ -306,15 +306,26 @@ function updateHome() {
   drawGrid();
 }
 
-// Category tabs: every tab is a curved shape with flared feet; the selected one (yellow gradient) slides to the tapped category.
-const CF = 16, CH = 48;
-function tabPath(x, w, top) {
-  const r = 16;
-  return `M${x - CF} ${CH} A${CF} ${CF} 0 0 0 ${x} ${CH - CF} L${x} ${top + r} A${r} ${r} 0 0 1 ${x + r} ${top} L${x + w - r} ${top} A${r} ${r} 0 0 1 ${x + w} ${top + r} L${x + w} ${CH - CF} A${CF} ${CF} 0 0 0 ${x + w + CF} ${CH} Z`;
+// Category tabs: every tab is a curved trapezoid with flared feet; the selected one (raised, light blue, thin blue outline) slides to the tapped category.
+const CH = 56, CEX = 16;
+function tabPath(bx, bw, top, close) {
+  const F = 20, R = 20, dx = 10, B = CH;
+  const x0 = bx - CEX, x1 = bx + bw + CEX;
+  const p1x = x0 + F, p1y = B - 12, p2x = p1x + dx, p2y = top + R;
+  const dy = p1y - p2y, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+  const p3x = p2x + dx * R / dy + R;
+  const q1x = x1 - F, q2x = q1x - dx, q3x = q2x - dx * R / dy - R;
+  const k = R * 0.75;
+  let d = `M${x0} ${B} C${x0 + F * 0.6} ${B} ${p1x - ux * 8} ${p1y + uy * 8} ${p1x} ${p1y} L${p2x} ${p2y}`
+    + ` C${p2x + ux * k} ${p2y - uy * k} ${p3x - k} ${top} ${p3x} ${top} L${q3x} ${top}`
+    + ` C${q3x + k} ${top} ${q2x - ux * k} ${p2y - uy * k} ${q2x} ${p2y} L${q1x} ${p1y}`
+    + ` C${q1x + ux * 8} ${p1y + uy * 8} ${x1 - F * 0.6} ${B} ${x1} ${B}`;
+  return close ? d + " Z" : d;
 }
 function paintCatSel(row, cur) {
-  const p = row.querySelector("#catsel");
-  if (p) p.setAttribute("d", tabPath(cur.x, cur.w, 0));
+  const f = row.querySelector("#catselfill"), l = row.querySelector("#catselline");
+  if (f) f.setAttribute("d", tabPath(cur.x, cur.w, 0, true));
+  if (l) l.setAttribute("d", tabPath(cur.x, cur.w, 0, false));
 }
 function placeCatInd(animate) {
   const row = document.getElementById("cats");
@@ -323,7 +334,10 @@ function placeCatInd(animate) {
   if (!svg || !on) return;
   const btns = [...row.querySelectorAll("button")];
   svg.style.width = row.scrollWidth + "px";
-  row.querySelector("#catinact").innerHTML = btns.map((b) => `<path d="${tabPath(b.offsetLeft, b.offsetWidth, 8)}" fill="url(#cgFi)" stroke="url(#cgSi)" stroke-width="1"/>`).join("");
+  row.querySelector("#catinact").innerHTML = btns.map((b) => {
+    const bx = b.offsetLeft, bw = b.offsetWidth;
+    return `<path d="${tabPath(bx, bw, 8, true)}" fill="#cfe5f5" stroke="none"/><path d="${tabPath(bx, bw, 8, false)}" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="1"/>`;
+  }).join("");
   const target = { x: on.offsetLeft, w: on.offsetWidth };
   cancelAnimationFrame(row._raf || 0);
   if (!animate || !row._cur) { row._cur = target; paintCatSel(row, target); }
@@ -337,25 +351,23 @@ function placeCatInd(animate) {
     };
     row._raf = requestAnimationFrame(step);
   }
-  const l = on.offsetLeft - 24, r = on.offsetLeft + on.offsetWidth + 24;
+  const l = on.offsetLeft - 30, r = on.offsetLeft + on.offsetWidth + 30;
   if (l < row.scrollLeft) row.scrollTo({ left: l, behavior: animate ? "smooth" : "auto" });
   else if (r > row.scrollLeft + row.clientWidth) row.scrollTo({ left: r - row.clientWidth, behavior: animate ? "smooth" : "auto" });
 }
+const CAT_EMOJI = { all: "🛒", fish: "🐟", chicken: "🍗", meat: "🥩", veg: "🥦" };
 function renderCats() {
   const row = document.getElementById("cats");
   if (!row) return;
+  const photos = S.settings.catPhotos || {};
   const items = [["all", t("all")], ...U.CAT_ORDER.map((c) => [c, t("cat." + c)])];
-  const key = items.map((x) => x[1]).join("|");
+  const key = items.map((x) => x[1]).join("|") + "|" + items.map((x) => (photos[x[0]] || "").length).join(",");
   let fresh = false;
   if (row.dataset.key !== key) {
     row._cur = null;
-    row.innerHTML = `<svg class="catsvg" height="${CH}"><defs>
-      <linearGradient id="cgFi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-      <linearGradient id="cgSi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0e514f" stop-opacity=".28"/><stop offset=".8" stop-color="#0e514f" stop-opacity="0"/></linearGradient>
-      <linearGradient id="cgFs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe27a"/><stop offset=".55" stop-color="#ffec96" stop-opacity=".6"/><stop offset="1" stop-color="#ffec96" stop-opacity="0"/></linearGradient>
-      <linearGradient id="cgSs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c28a00"/><stop offset=".55" stop-color="#c28a00" stop-opacity=".9"/><stop offset=".95" stop-color="#c28a00" stop-opacity="0"/></linearGradient>
-    </defs><g id="catinact"></g><path id="catsel" fill="url(#cgFs)" stroke="url(#cgSs)" stroke-width="1.5"/></svg>`
-      + items.map(([c, l]) => `<button data-act="cat" data-v="${c}">${esc(l)}</button>`).join("");
+    row.innerHTML = `<svg class="catsvg" height="${CH}"><g id="catinact"></g>
+      <path id="catselfill" fill="#e9f4fc" stroke="none"/><path id="catselline" fill="none" stroke="#86bde6" stroke-width="1.5"/></svg>`
+      + items.map(([c, l]) => `<button data-act="cat" data-v="${c}"><span class="ci">${photos[c] ? `<img src="${esc(photos[c])}" alt="">` : CAT_EMOJI[c] || "•"}</span><span class="cl">${esc(l)}</span></button>`).join("");
     row.dataset.key = key;
     fresh = true;
   }
