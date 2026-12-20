@@ -41,14 +41,14 @@ const catIcon = { fish: "🐟", chicken: "🍗", meat: "🐐", veg: "🥬" };
 onAuthStateChanged(auth, async (user) => {
   S.unsubs.forEach((u) => u());
   S.unsubs = [];
-  S.fishLoaded = false;
+  S.fishLoaded = false; S.settingsLoaded = false; S.shown = false;
   S.user = user;
   S.profile = null;
-  if (!user) { S.view = "login"; render(); return; }
-  $app.innerHTML = `<div class="center">${t("loading")}</div>`;
+  if (!user) { S.view = "login"; render(); window.hideSplash?.(); return; }
   await loadProfile(user);
   subscribe(user);
   go(S.profile.address ? "home" : "address");
+  if (!S.profile.address) window.hideSplash?.();
 });
 
 async function loadProfile(user) {
@@ -66,22 +66,31 @@ async function loadProfile(user) {
   if (!S.profile.phone) S.profile.phone = U.emailToPhone(user.email);
 }
 
+// The splash stays until the products and the settings are both here, so the shop never shows a half-built page.
+function maybeReady() {
+  if (S.shown || !S.fishLoaded || !S.settingsLoaded) return;
+  S.shown = true;
+  window.hideSplash?.();
+  setTimeout(loadRatings, 400);
+}
 function subscribe(user) {
   const onErr = (e) => console.error(e);
-  loadRatings();
   S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
     S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
     S.fishLoaded = true;
     if (S.deepP && S.fish.some((x) => x.id === S.deepP)) { const p = S.deepP; S.deepP = null; openProduct(p); } else
     refresh();
-  }, (e) => { console.error(e); S.fishLoaded = true; refresh(); }));
+    maybeReady();
+  }, (e) => { console.error(e); S.fishLoaded = true; refresh(); maybeReady(); }));
   S.unsubs.push(onSnapshot(doc(db, "settings", "app"), (s) => {
     S.settings = { ...U.DEFAULT_SETTINGS, ...(s.exists() ? s.data() : {}) };
     const top = /^#[0-9a-fA-F]{6}$/.test(S.settings.themeTop || "") ? S.settings.themeTop : "";
     if (top) document.documentElement.style.setProperty("--bg-top", top);
     else document.documentElement.style.removeProperty("--bg-top");
+    S.settingsLoaded = true;
     refresh();
-  }, onErr));
+    maybeReady();
+  }, (e) => { onErr(e); S.settingsLoaded = true; maybeReady(); }));
   S.unsubs.push(onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), (snap) => {
     S.orders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     refresh();
@@ -389,7 +398,7 @@ function drawGrid() {
   const el = document.getElementById("grid");
   if (!el) return;
   const list = S.fish.filter((f) => (S.cat === "all" || catOf(f) === S.cat) && U.matchesFish(f, S.search));
-  if (!S.fishLoaded) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("loading")}</div>`; return; }
+  if (!S.fishLoaded) { el.innerHTML = ""; return; }
   if (!S.fish.length) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("none")}</div>`; return; }
   if (!list.length) { el.innerHTML = `<div class="center" style="grid-column:1/-1">${t("nomatch")}</div>`; return; }
   el.innerHTML = list.map(cardHtml).join("");
