@@ -9,9 +9,35 @@
   <link rel="icon" href="images/icon-192.png">
   <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js">
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js">
+  <link rel="modulepreload" href="js/customer.js">
+  <link rel="preload" as="image" href="images/basket.webp">
+  <style>
+    #splash { position: fixed; inset: 0; z-index: 9999; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 24px; transition: opacity .35s ease; }
+    #splash.out { opacity: 0; pointer-events: none; }
+    #splash img { width: 118px; height: auto; animation: spDrop .7s cubic-bezier(.3,1.4,.5,1) both, spBlink 1.7s ease-in-out .7s infinite; }
+    #splash p { margin: 0; max-width: 280px; text-align: center; font: 500 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; color: #4a4f52; opacity: 0; animation: spIn .6s ease .35s forwards; }
+    @keyframes spDrop { 0% { transform: translateY(-46px) scale(.9); opacity: 0; } 60% { opacity: 1; } 100% { transform: none; opacity: 1; } }
+    @keyframes spBlink { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .5; transform: scale(.94); } }
+    @keyframes spIn { to { opacity: 1; } }
+  </style>
 </head>
 <body>
-  <div id="app" class="app"><div class="center"><div class="spin"></div></div></div>
+  <div id="splash"><img src="images/basket.webp" alt=""><p id="splash-t">Fresh from the market, right at your doorstep.</p></div>
+  <script>
+    (function () {
+      var bn = false; try { bn = localStorage.getItem("taajify_lang") === "bn"; } catch (e) {}
+      if (bn) document.getElementById("splash-t").textContent = "বাজারের টাটকা, একেবারে আপনার দোরগোড়ায়।";
+      window.hideSplash = function () {
+        var s = document.getElementById("splash"); if (!s) return;
+        s.classList.add("out"); setTimeout(function () { s.remove(); }, 400);
+      };
+      setTimeout(window.hideSplash, 10000);
+    })();
+  </script>
+  <div id="app" class="app"></div>
   <div id="navwrap"></div>
   <div id="toast"></div>
   <script type="module" src="js/customer.js"></script>
