@@ -14,7 +14,7 @@ const S = {
   user: null, profile: null,
   fishLoaded: false, productId: null, homeY: 0,
   fish: [], settings: { ...U.DEFAULT_SETTINGS }, orders: [],
-  view: "login", authMode: "login", pendingSignup: null,
+  view: "home", authMode: "login", pendingSignup: null,
   search: "", cat: "all",
   cart: loadCart(),
   checkout: { date: null, slot: null, pay: null, utr: "", proof: "", customTime: "", remarks: "" },
@@ -44,7 +44,15 @@ onAuthStateChanged(auth, async (user) => {
   S.fishLoaded = false; S.settingsLoaded = false; S.shown = false;
   S.user = user;
   S.profile = null;
-  if (!user) { S.view = "login"; render(); window.hideSplash?.(); return; }
+  if (!user) {
+    // Guests can browse the shop; sign in is asked only for cart / wishlist / interest.
+    S.view = S.wantLogin ? "login" : "home";
+    S.interested = false;
+    subscribe(null);
+    render();
+    return;
+  }
+  S.wantLogin = false;
   await loadProfile(user);
   subscribe(user);
   go(S.profile.address ? "home" : "address");
@@ -71,7 +79,38 @@ function maybeReady() {
   if (S.shown || !S.fishLoaded || !S.settingsLoaded) return;
   S.shown = true;
   window.hideSplash?.();
-  setTimeout(loadRatings, 400);
+  if (S.user) setTimeout(loadRatings, 400);
+  if (S.user && S.pending) applyPending();
+}
+// After a guest signs in, do the thing they had tapped (cart / wishlist / interest).
+function applyPending() {
+  const p = S.pending; S.pending = null;
+  if (!p) return;
+  if (p.kind === "cart") { const f = S.fish.find((x) => x.id === p.id); if (f && f.available !== false && !catSoon(f)) { setQty(p.id, qMin(f)); toast(t("toast.added")); } }
+  else if (p.kind === "wish") { if (!isWished(p.id)) toggleWish(p.id, null); }
+  else if (p.kind === "interest") submitInterest();
+}
+function askSignIn(kind, id) {
+  S.pending = { kind, id };
+  snack(t("signin." + (kind === "cart" ? "cart" : kind === "wish" ? "wish" : "int")), t("signin"), "signin");
+}
+// "I'm interested" card: shown only while every category is Coming soon.
+const allSoon = () => U.CAT_ORDER.every((c) => S.settings.catStatus?.[c] === "soon");
+function interestHtml() {
+  if (!allSoon()) return "";
+  return `<div class="intcard"><div class="intt">${t("int.title")}</div>
+    ${S.interested ? `<div class="intok">✓ ${t("int.thanks")}</div>` : `<button class="btn green" data-act="interest">${t("int.btn")}</button>`}</div>`;
+}
+async function submitInterest() {
+  if (!S.user) { askSignIn("interest"); return; }
+  const a = S.profile?.address || {};
+  try {
+    await setDoc(doc(db, "interested", S.user.uid), {
+      uid: S.user.uid, name: S.profile?.name || "", phone: S.profile?.phone || "",
+      area: [a.room, a.area].filter(Boolean).join(", ").slice(0, 280), lat: a.lat ?? null, lng: a.lng ?? null, createdAt: serverTimestamp()
+    });
+    S.interested = true; updateHome(); toast(t("int.thanks"));
+  } catch (e) { console.error(e); toast(t("addr.saveFail")); }
 }
 function subscribe(user) {
   const onErr = (e) => console.error(e);
@@ -91,6 +130,8 @@ function subscribe(user) {
     refresh();
     maybeReady();
   }, (e) => { onErr(e); S.settingsLoaded = true; maybeReady(); }));
+  if (!user) return;
+  getDoc(doc(db, "interested", user.uid)).then((s) => { S.interested = s.exists(); if (S.view === "home") updateHome(); }).catch(() => {});
   S.unsubs.push(onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), (snap) => {
     S.orders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     refresh();
@@ -99,6 +140,7 @@ function subscribe(user) {
 
 // ---------------------------------------------------------------- rendering
 function go(view) {
+  if (!S.user && !["home", "product", "login"].includes(view)) view = "login";
   S.view = view;
   render();
   window.scrollTo(0, 0);
@@ -137,7 +179,6 @@ function render() {
   setTimeout(updateInstall, 1500);
   document.body.classList.toggle("prodview", v === "product");
   if (v === "login") $app.innerHTML = loginHtml();
-  else if (!S.user) return;
   else if (v === "home") $app.innerHTML = homeHtml();
   else if (v === "wish") $app.innerHTML = wishHtml();
   else if (v === "cart") $app.innerHTML = cartHtml();
@@ -160,7 +201,7 @@ function refresh() {
 }
 
 function renderNav() {
-  const hide = !S.user || S.view === "login" || (S.view === "address" && !S.profile?.address);
+  const hide = S.view === "login" || (S.user && S.view === "address" && !S.profile?.address);
   if (hide) { $nav.innerHTML = ""; return; }
   const n = S.cart.length;
   const items = [["home", "🏠", t("nav.home")], ["wish", "♡", t("nav.wish")], ["cart", "🛒", t("nav.cart")], ["orders", "📦", t("nav.orders")], ["profile", "👤", t("nav.profile")]];
@@ -179,6 +220,7 @@ function loginHtml() {
   const su = S.authMode === "signup";
   const d = S.authDraft;
   return `<div class="login">
+    ${S.user ? "" : `<button type="button" class="btn sm ghost" data-act="guest-back" style="align-self:flex-start">${t("browse")}</button>`}
     <img class="logo" src="images/logo.png" alt="Taajify">
     <div class="muted">${t("tagline")}</div>
     <div class="mt-s">${langChips()}</div>
@@ -237,9 +279,10 @@ async function doAuth() {
 function homeHtml() {
   const first = (S.profile?.name || "").split(" ")[0];
   return `<div class="topbar"><img class="wm" src="images/wordmark.png" alt="Taajify">
-      <div class="hi">${t("hello")}${first ? `,<br><b>${esc(first)}</b>` : ""}</div></div>
+      ${S.user ? `<div class="hi">${t("hello")}${first ? `,<br><b>${esc(first)}</b>` : ""}</div>` : `<button class="btn sm green signinbtn" data-act="signin">${t("signin")}</button>`}</div>
     <div id="notices">${noticesHtml()}</div>
     <div id="hbanner">${bannerHtml()}</div>
+    <div id="intcard">${interestHtml()}</div>
     <div class="searchwrap">
       <input id="q" type="search" placeholder="${t("search.ph")}" autocomplete="off" value="${esc(S.search)}">
       <div id="suggest" class="suggest hidden"></div>
@@ -302,6 +345,8 @@ function closedBanner() {
 function updateHome() {
   const nEl = document.getElementById("notices");
   if (nEl) nEl.innerHTML = noticesHtml();
+  const iEl = document.getElementById("intcard");
+  if (iEl) iEl.innerHTML = interestHtml();
   const bEl = document.getElementById("hbanner");
   if (bEl) {
     const nh = bannerHtml();
@@ -456,7 +501,7 @@ function snack(msg, actLabel, actName) {
   snackTimer = setTimeout(() => el.classList.remove("show"), 3000);
 }
 async function toggleWish(id, fromEl) {
-  if (!S.user) return;
+  if (!S.user) { askSignIn("wish", id); return; }
   const cur = S.profile?.wishlist || [];
   const adding = !cur.includes(id);
   const next = adding ? [...cur, id].slice(-200) : cur.filter((x) => x !== id);
@@ -1086,7 +1131,11 @@ document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) return;
   const d = el.dataset;
+  if (!S.user && ["add", "fab-add", "padd", "wish"].includes(d.act)) { askSignIn(d.act === "wish" ? "wish" : "cart", d.id); return; }
   switch (d.act) {
+    case "signin": document.getElementById("snack")?.classList.remove("show"); S.wantLogin = true; go("login"); break;
+    case "guest-back": S.pending = null; S.wantLogin = false; go("home"); break;
+    case "interest": submitInterest(); break;
     case "nav": if (d.v === "address") S.addrDraft = null; go(d.v); break;
     case "authmode": S.authDraft = readAuth(); S.authMode = d.v; render(); break;
     case "lang": S.authDraft = readAuth(); setLang(d.v); render(); break;
@@ -1154,7 +1203,7 @@ document.addEventListener("click", (e) => {
       document.querySelectorAll('[data-act="atype"]').forEach((b) => b.classList.toggle("on", b === el));
       break;
     case "save-address": saveAddress(); break;
-    case "logout": if (confirm(t("profile.confirmLogout"))) signOut(auth); break;
+    case "logout": if (confirm(t("profile.confirmLogout"))) { S.pending = null; signOut(auth); } break;
   }
 });
 

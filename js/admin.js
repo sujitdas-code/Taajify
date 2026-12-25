@@ -1,7 +1,7 @@
 // Admin panel: orders by date with live totals, fish + prices, delivery partners, settings, refunds.
 import {
   db, auth, signOut, createSecondaryAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
-  collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, serverTimestamp
+  collection, doc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, serverTimestamp
 } from "./fb.js";
 import * as U from "./util.js";
 import { startGate } from "./gate.js";
@@ -48,7 +48,7 @@ function initAdmin() {
     orders: [], fish: [], settings: { ...U.DEFAULT_SETTINGS }, partners: [], cancelled: [],
     dirty: false, orderUnsub: null, unsubs: [],
     pdocs: {}, future: [], futureFrom: U.addDays(U.firstBookingDate(), 1), fPick: "", futureUnsub: null, formImgs: [],
-    dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish"
+    dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish", interested: [], customers: null, cq: ""
   };
 
   // "New" badges: ids the admin has already seen are remembered in this browser.
@@ -87,6 +87,10 @@ function initAdmin() {
   }, err));
   A.unsubs.push(onSnapshot(query(collection(db, "roles"), where("role", "==", "delivery")), (s) => {
     A.partners = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    softRender();
+  }, err));
+  A.unsubs.push(onSnapshot(collection(db, "interested"), (s) => {
+    A.interested = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((x, y) => createdMs(y) - createdMs(x));
     softRender();
   }, err));
   A.unsubs.push(onSnapshot(collection(db, "partnerDocs"), (s) => {
@@ -142,13 +146,16 @@ function initAdmin() {
     if (A.tab === "cancelled") saveSeen("cancelled", new Set([...(getSeen("cancelled") || []), ...cancelledIds]));
     if (A.tab === "delivered") saveSeen("delivered", new Set([...(getSeen("delivered") || []), ...deliveredIds]));
     const unseen = (k, ids) => { const s = getSeen(k); return s ? ids.filter((id) => !s.has(id)).length : 0; };
-    const badge = { refunds: [rc, ""], cancelled: [unseen("cancelled", cancelledIds), ""], delivered: [unseen("delivered", deliveredIds), " green"] };
-    const tabs = [["orders", "Current orders"], ["future", "Future orders"], ["delivered", "Delivered"], ["market", "Market list"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["categories", "Categories"], ["settings", "Settings"]];
+    const intIds = A.interested.map((x) => x.id);
+    if (A.tab === "interested") saveSeen("interested", new Set(intIds));
+    const intSeen = getSeen("interested") || new Set();
+    const badge = { interested: [intIds.filter((id) => !intSeen.has(id)).length, ""], refunds: [rc, ""], cancelled: [unseen("cancelled", cancelledIds), ""], delivered: [unseen("delivered", deliveredIds), " green"] };
+    const tabs = [["orders", "Current orders"], ["future", "Future orders"], ["delivered", "Delivered"], ["market", "Market list"], ["fish", "Items & prices"], ["partners", "Delivery partners"], ["refunds", "Refunds"], ["cancelled", "Cancelled"], ["categories", "Categories"], ["interested", "Interested"], ["customers", "Customers"], ["settings", "Settings"]];
     $tabs.innerHTML = tabs.map(([k, l]) => {
       const b = badge[k];
       return `<button class="${A.tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}${b && b[0] ? `<span class="cnt${b[1]}">${b[0]}</span>` : ""}</button>`;
     }).join("");
-    $content.innerHTML = { orders: ordersTab, future: futureTab, delivered: deliveredTab, market: marketTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, categories: categoriesTab, settings: settingsTab }[A.tab]();
+    $content.innerHTML = { orders: ordersTab, future: futureTab, delivered: deliveredTab, market: marketTab, fish: fishTab, partners: partnersTab, refunds: refundsTab, cancelled: cancelledTab, categories: categoriesTab, interested: interestedTab, customers: customersTab, settings: settingsTab }[A.tab]();
   }
   // Data snapshots must never swap the DOM while the user is typing or in the middle of a tap.
   let pointerDown = false;
@@ -565,6 +572,63 @@ function initAdmin() {
       <div class="muted small mt-s">Cancelled orders that were prepaid by UPI show up here. Send the money back from your UPI app, then mark it here.</div>`;
   }
 
+  // ------------------------------------------------------------ Interested + Customers
+  const radiusKm = () => Number(A.settings.deliveryRadiusKm) || 7;
+  function areaLabel(p) {
+    const r = U.inDeliveryArea(p.lat, p.lng, A.settings);
+    return r === null ? "Location not given" : r ? `Within ${radiusKm()} km` : `Outside ${radiusKm()} km`;
+  }
+  const addrText = (p) => p.area || [p.address?.room, p.address?.area].filter(Boolean).join(", ");
+  function personCard(p, extra) {
+    const phone = U.cleanPhone(p.phone || "");
+    const lab = areaLabel(p.lat !== undefined ? p : { lat: p.address?.lat, lng: p.address?.lng });
+    const col = lab.startsWith("Within") ? "#1f7a3a" : lab.startsWith("Outside") ? "#c0392b" : "#777";
+    return `<div class="box"><div class="row" style="justify-content:space-between;gap:8px"><b>${esc(p.name || "(no name)")}</b><span class="small" style="font-weight:600;color:${col}">${lab}</span></div>
+      <div class="small mt-s">${phone ? `<a href="tel:${phone}">${phone}</a> · <a target="_blank" rel="noopener" href="https://wa.me/91${phone}">WhatsApp</a>` : "No phone"}</div>
+      <div class="small muted">${esc(addrText(p) || "No address yet")}</div>
+      <div class="small muted">${extra}</div></div>`;
+  }
+  const dayText = (x) => (createdMs(x) ? timeLabel(createdMs(x)) : "date not recorded");
+  function interestedTab() {
+    if (!A.interested.length) return `<div class="box muted">No one has tapped "I'm interested" yet. It appears on the customer home page while every category is Coming soon.</div>`;
+    return `<div class="row mt-s" style="justify-content:space-between"><b>${A.interested.length} interested</b><button class="btn sm ghost" data-act="csv-int">Download CSV</button></div>`
+      + A.interested.map((p) => personCard(p, "Interested on " + dayText(p))).join("");
+  }
+  async function loadCustomers() {
+    try {
+      const s = await getDocs(collection(db, "users"));
+      A.customers = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((x, y) => createdMs(y) - createdMs(x));
+    } catch (e) { console.error(e); A.customers = []; toast("Could not load customers"); }
+    if (A.tab === "customers") render();
+  }
+  function filteredCustomers() {
+    const q = A.cq.trim().toLowerCase();
+    return (A.customers || []).filter((c) => !q || (c.name || "").toLowerCase().includes(q) || (c.phone || "").includes(q));
+  }
+  function customersListHtml() {
+    const list = filteredCustomers();
+    return `<div class="muted small mt-s">${list.length} of ${A.customers.length} customers</div>` + list.map((c) => personCard({ name: c.name, phone: c.phone, address: c.address, lat: c.address?.lat ?? null, lng: c.address?.lng ?? null }, "Signed up " + dayText(c))).join("");
+  }
+  function customersTab() {
+    if (A.customers === null) return `<div class="box muted">Loading customers…</div>`;
+    return `<div class="row mt-s" style="gap:8px"><input id="cq" type="search" placeholder="Search name or phone" value="${esc(A.cq)}" style="flex:1">
+      <button class="btn sm ghost" data-act="customers-reload">Refresh</button><button class="btn sm ghost" data-act="csv-cust">CSV</button></div>
+      <div id="clist">${customersListHtml()}</div>`;
+  }
+  $content.addEventListener("input", (e) => {
+    if (e.target.id !== "cq") return;
+    A.cq = e.target.value;
+    const el = document.getElementById("clist"); if (el) el.innerHTML = customersListHtml();
+  });
+  function downloadPeople(name, list) {
+    if (!list.length) return toast("Nothing to download");
+    const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+    const rows = list.map((p) => [p.name, U.cleanPhone(p.phone || ""), addrText(p), areaLabel(p.lat !== undefined ? p : { lat: p.address?.lat, lng: p.address?.lng }), dayText(p)].map(q).join(","));
+    const blob = new Blob(["\ufeff" + [["Name", "Phone", "Address", "Delivery area", "Date"].map(q).join(","), ...rows].join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `taajify-${name}.csv`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
   // ------------------------------------------------------------ CSV download (orders of the selected date, as of now)
   function downloadCsv(src, date) {
     const list = [...src].sort((x, y) => createdMs(x) - createdMs(y));
@@ -794,7 +858,10 @@ function initAdmin() {
     if (!t || t.tagName === "SELECT" || t.tagName === "INPUT") return;
     const d = t.dataset;
     switch (d.act) {
-      case "tab": A.tab = d.v; if (d.v === "future") subFuture(); if (d.v === "delivered") subDelivered(); render(); break;
+      case "tab": A.tab = d.v; if (d.v === "future") subFuture(); if (d.v === "delivered") subDelivered(); if (d.v === "customers") loadCustomers(); render(); break;
+      case "customers-reload": loadCustomers(); break;
+      case "csv-int": downloadPeople("interested", A.interested); break;
+      case "csv-cust": downloadPeople("customers", filteredCustomers()); break;
       case "shift": setDate(shiftDate(Number(d.n))); break;
       case "today": setDate(U.istDate(Number(d.n))); break;
       case "toggle-date": {
