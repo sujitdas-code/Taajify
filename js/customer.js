@@ -98,8 +98,9 @@ function askSignIn(kind, id) {
 const allSoon = () => U.CAT_ORDER.every((c) => S.settings.catStatus?.[c] === "soon");
 function interestHtml() {
   if (!allSoon()) return "";
+  if (S.interested) return `<div class="intcard"><div class="intok">✓ ${t("int.thanks")}</div></div>`;
   return `<div class="intcard"><div class="intt">${t("int.title")}</div>
-    ${S.interested ? `<div class="intok">✓ ${t("int.thanks")}</div>` : `<button class="btn green" data-act="interest">${t("int.btn")}</button>`}</div>`;
+    <button class="btn green" data-act="interest">${t("int.btn")}</button></div>`;
 }
 async function submitInterest() {
   if (!S.user) { askSignIn("interest"); return; }
@@ -116,6 +117,8 @@ function subscribe(user) {
   const onErr = (e) => console.error(e);
   S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
     S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
+    S.pre = S.pre || {};
+    S.fish.forEach((f) => U.fishThumbs(f).forEach((src) => { if (!S.pre[src]) { const im = new Image(); im.decoding = "async"; im.src = src; im.decode && im.decode().catch(() => {}); S.pre[src] = im; } }));
     S.fishLoaded = true;
     if (S.deepP && S.fish.some((x) => x.id === S.deepP)) { const p = S.deepP; S.deepP = null; openProduct(p); } else
     refresh();
@@ -450,10 +453,10 @@ function drawGrid() {
 }
 
 function imgsHtml(f) {
-  const imgs = U.fishImages(f);
+  const imgs = U.fishThumbs(f);
   if (!imgs.length) return catIcon[catOf(f)] || "🐟";
-  if (imgs.length === 1) return `<img loading="lazy" src="${esc(imgs[0])}" alt="">`;
-  return `<div class="slider">${imgs.map((x) => `<img loading="lazy" src="${esc(x)}" alt="">`).join("")}</div>`;
+  if (imgs.length === 1) return `<img decoding="sync" src="${esc(imgs[0])}" alt="">`;
+  return `<div class="slider">${imgs.map((x) => `<img decoding="sync" src="${esc(x)}" alt="">`).join("")}</div>`;
 }
 
 const qMin = (f) => U.qtyOptions(f)[0];
@@ -599,12 +602,25 @@ window.addEventListener("popstate", () => {
   if (S.view === "product") { S.view = "home"; render(); window.scrollTo(0, S.homeY); }
 });
 
+// Big photos are stored apart (fishFull) and fetched only when a product page opens.
+function loadFull(f) {
+  S.full = S.full || {}; S.fullReq = S.fullReq || {};
+  if (!f.thumbs || !f.thumbs.length || S.full[f.id] || S.fullReq[f.id]) return;
+  S.fullReq[f.id] = 1;
+  getDoc(doc(db, "fishFull", f.id)).then((d) => {
+    const im = d.exists() && Array.isArray(d.data().images) && d.data().images.length ? d.data().images : null;
+    if (!im) return;
+    S.full[f.id] = im;
+    if (S.view === "product" && S.productId === f.id) render();
+  }).catch(() => { delete S.fullReq[f.id]; });
+}
 function productHtml() {
   const back = `<button class="btn sm ghost" data-act="back">${t("prod.back")}</button>`;
   if (!S.fishLoaded) return `<div class="topbar">${back}</div><div class="center">${t("loading")}</div>`;
   const f = S.fish.find((x) => x.id === S.productId);
   if (!f) return `<div class="topbar">${back}</div><div class="center">${t("nomatch")}</div>`;
-  const imgs = U.fishImages(f);
+  loadFull(f);
+  const imgs = (S.full && S.full[f.id]) || U.fishThumbs(f);
   const inCart = S.cart.find((c) => c.fishId === f.id);
   const out = f.available === false;
   const similar = [...S.fish.filter((x) => x.id !== f.id && catOf(x) === catOf(f)), ...S.fish.filter((x) => x.id !== f.id && catOf(x) !== catOf(f))]
@@ -653,7 +669,7 @@ function drawSheet() {
   if (!f) { S.sheet = null; if (ov) ov.remove(); return; }
   if (!ov) { ov = document.createElement("div"); ov.id = "sheet"; ov.className = "overlay"; document.body.appendChild(ov); }
   ov.innerHTML = `<div class="sheet">
-    <div class="hd">${U.fishImages(f)[0] ? `<img src="${esc(U.fishImages(f)[0])}" alt="">` : ""}
+    <div class="hd">${U.fishThumbs(f)[0] ? `<img src="${esc(U.fishThumbs(f)[0])}" alt="">` : ""}
       <div><b>${esc(U.fishTitle(f))}</b><div class="muted small">${rs(f.pricePerKg)} ${t("perKg")}${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div></div>
     <div class="muted small">${t("sheet.q")}</div>
     <div class="chips mt-s">${[...new Set([...U.qtyOptions(f), S.sheet.grams])].sort((a, b) => a - b).map((g) =>
@@ -723,7 +739,7 @@ function cartHtml() {
       ? `<div class="line"><div class="grow">${esc(l.f ? U.fishTitle(l.f) : t("cart.item"))} <span class="badge cancelled">${t("out")}</span></div>
           <button class="btn sm ghost" data-act="cart-del" data-i="${i}">${t("cart.remove")}</button></div>`
       : `<div class="line">
-          ${U.fishImages(l.f)[0] ? `<img class="thumb" src="${esc(U.fishImages(l.f)[0])}" alt="">` : ""}
+          ${U.fishThumbs(l.f)[0] ? `<img class="thumb" src="${esc(U.fishThumbs(l.f)[0])}" alt="">` : ""}
           <div class="grow"><b>${esc(l.f.nameBn)}</b>${l.f.nameEn ? ` <span class="muted">(${esc(l.f.nameEn)})</span>` : ""}
             <div class="muted small">${gramsLabel(l.grams)} × ${rs(l.f.pricePerKg)}${t("perKg")}</div>
             <div class="row mt-s"><button class="btn sm light" data-act="add" data-id="${l.f.id}">${t("cart.change")}</button>

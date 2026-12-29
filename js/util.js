@@ -111,6 +111,24 @@ export function fmtTime(hhmm) {
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
 export const fishImages = (f) => (Array.isArray(f.images) && f.images.length ? f.images : f.image ? [f.image] : []);
+// Small copies of the photos (used on cards/lists); the big photos live in fishFull/{id} and load only on the product page.
+export const fishThumbs = (f) => (Array.isArray(f.thumbs) && f.thumbs.length ? f.thumbs : fishImages(f));
+export function makeThumb(dataUrl, side = 420, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, side / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL("image/jpeg", quality));
+    };
+    img.onerror = () => reject(new Error("thumb failed"));
+    img.src = dataUrl;
+  });
+}
 export const istHour = (now = Date.now()) => new Date(now + IST_MS).getUTCHours();
 
 // Customers can cancel until 04:00 IST on the delivery date (04:00 IST == 22:30 UTC the day before).

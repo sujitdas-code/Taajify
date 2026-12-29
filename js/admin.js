@@ -1,7 +1,7 @@
 // Admin panel: orders by date with live totals, fish + prices, delivery partners, settings, refunds.
 import {
   db, auth, signOut, createSecondaryAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
-  collection, doc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, serverTimestamp
+  collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, serverTimestamp
 } from "./fb.js";
 import * as U from "./util.js";
 import { startGate } from "./gate.js";
@@ -359,12 +359,15 @@ function initAdmin() {
           <button class="btn ghost" data-act="fish-new">Add new</button></div>
         <div class="muted small mt-s">(Set a price for Magur and Bata and tick "Available". Add the other fish and all photos yourself.)</div></div>`;
     }
-    return `<div class="row between"><h3 style="margin:10px 0">Items & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
+    const oldN = A.fish.filter((f) => U.fishImages(f).length && !(f.thumbs && f.thumbs.length)).length;
+    return `${oldN ? `<div class="box"><b>${oldN} product(s) have heavy photos.</b> <span class="muted small">This makes the shop open much faster. Photo quality on the product page stays the same.</span>
+      <div class="mt-s"><button class="btn sm" data-act="fish-optimize">Optimize photos</button></div></div>` : ""}
+      <div class="row between"><h3 style="margin:10px 0">Items & prices</h3><button class="btn sm" data-act="fish-new">+ New</button></div>
       <div class="box">${A.fish.map((f) => `
         <div class="fishrow">
-          ${U.fishImages(f)[0] ? `<img class="thumb" src="${esc(U.fishImages(f)[0])}" alt="">` : '<div class="thumb"></div>'}
+          ${U.fishThumbs(f)[0] ? `<img class="thumb" src="${esc(U.fishThumbs(f)[0])}" alt="">` : '<div class="thumb"></div>'}
           <div class="grow"><b>${esc(f.nameBn)}</b> <span class="muted">${esc(f.nameEn || "")}</span>
-            <div class="muted small">${esc(CATEGORIES[f.category || "fish"] || "")} · ${U.fishImages(f).length} photo(s)${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div>
+            <div class="muted small">${esc(CATEGORIES[f.category || "fish"] || "")} · ${U.fishThumbs(f).length} photo(s)${f.sizeNote ? " · " + esc(f.sizeNote) : ""}</div></div>
           <div class="row"><span>₹</span><input class="price" type="number" inputmode="decimal" min="1" step="1" value="${f.pricePerKg}" data-act="price" data-id="${f.id}"><span class="muted small">/kg</span></div>
           <label class="row small"><input type="checkbox" data-act="avail" data-id="${f.id}" ${f.available === false ? "" : "checked"}> Available</label>
           <button class="btn sm ghost" data-act="fish-edit" data-id="${f.id}">Edit</button>
@@ -373,9 +376,14 @@ function initAdmin() {
       <div class="muted small mt-s">A price change shows on all customers' phones immediately. Orders already placed keep their old price.</div>`;
   }
 
-  function openFishForm(id) {
+  async function openFishForm(id) {
     const f = id ? A.fish.find((x) => x.id === id) : null;
-    A.formImgs = [...U.fishImages(f || {})].slice(0, U.MAX_PHOTOS);
+    let full = null;
+    if (f && f.thumbs && f.thumbs.length) {
+      try { const d = await getDoc(doc(db, "fishFull", f.id)); if (d.exists()) full = d.data().images; } catch (e) { console.error(e); }
+      if (!full) return toast("Could not load the photos, try again");
+    }
+    A.formImgs = [...(full || U.fishImages(f || {}))].slice(0, U.MAX_PHOTOS);
     while (A.formImgs.length < U.MAX_PHOTOS) A.formImgs.push("");
     const ov = document.createElement("div");
     ov.className = "overlay";
@@ -463,6 +471,23 @@ function initAdmin() {
     });
   }
 
+  async function optimizePhotos() {
+    const list = A.fish.filter((f) => U.fishImages(f).length && !(f.thumbs && f.thumbs.length));
+    let n = 0;
+    for (const f of list) {
+      toast(`Optimizing ${++n} / ${list.length}...`, 60000);
+      try {
+        const images = U.fishImages(f);
+        const thumbs = await Promise.all(images.map((x) => U.makeThumb(x)));
+        const b = writeBatch(db);
+        b.set(doc(db, "fishFull", f.id), { images });
+        b.update(doc(db, "fish", f.id), { thumbs, images: [], image: "" });
+        await b.commit();
+      } catch (e) { console.error(e); return toast("Stopped at " + (f.nameBn || f.id) + ". Try again."); }
+    }
+    toast("Done. All photos optimized.");
+  }
+
   async function saveFish(id) {
     const g = (s) => document.querySelector("#fishform " + s);
     const nameBn = g("#f-bn").value.trim();
@@ -475,12 +500,18 @@ function initAdmin() {
       nameBn, nameEn: g("#f-en").value.trim(), pricePerKg: price, category: g("#f-cat").value,
       sizeNote: g("#f-note").value.trim(), minGrams: Number(g("#f-min").value) || 250,
       aliases: g("#f-alias").value.split(",").map((s) => s.trim()).filter(Boolean),
-      order: Number(g("#f-order").value) || 999, images, image: images[0] || ""
+      order: Number(g("#f-order").value) || 999
     };
     if (!id) data.available = true;
     try {
       const ref = id ? doc(db, "fish", id) : doc(collection(db, "fish"));
-      await setDoc(ref, data, { merge: true });
+      // Big photos go to fishFull (loaded only on the product page); small copies stay on the product for fast lists.
+      data.thumbs = await Promise.all(images.map((x) => U.makeThumb(x)));
+      data.images = []; data.image = "";
+      const b = writeBatch(db);
+      b.set(doc(db, "fishFull", ref.id), { images });
+      b.set(ref, data, { merge: true });
+      await b.commit();
       document.getElementById("fishform")?.remove();
       toast("Saved");
     } catch (e) { console.error(e); toast("Could not save"); }
@@ -874,6 +905,7 @@ function initAdmin() {
       case "fish-seed": seedFish(); break;
       case "fish-new": openFishForm(null); break;
       case "fish-edit": openFishForm(d.id); break;
+      case "fish-optimize": optimizePhotos(); break;
       case "photo-clear": {
         A.formImgs[Number(d.n)] = "";
         const p = document.getElementById("pv-" + d.n); if (p) { p.src = ""; p.classList.add("hidden"); }
