@@ -1,6 +1,6 @@
 // Customer app: login, browse + search, cart, checkout, order history, cancel, rating.
 import {
-  auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
+  auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, verifyBeforeUpdateEmail,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, onSnapshot, query, where, writeBatch, serverTimestamp
 } from "./fb.js";
 import * as U from "./util.js";
@@ -28,7 +28,7 @@ function loadCart() {
 function saveCart() {
   try { localStorage.setItem("taajify_cart", JSON.stringify(S.cart)); } catch (e) { /* storage unavailable */ }
 }
-const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a-pw") });
+const readAuth = () => ({ name: val("a-name"), phone: val("a-phone"), pw: val("a-pw"), email: val("a-email") });
 const val = (id) => (document.getElementById(id)?.value ?? "");
 const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || String(a.nameBn).localeCompare(String(b.nameBn));
 document.body.classList.add("cust");
@@ -38,25 +38,32 @@ const catSoon = (f) => S.settings.catStatus?.[catOf(f)] === "soon";
 const catIcon = { fish: "🐟", chicken: "🍗", meat: "🐐", veg: "🥬" };
 
 // ---------------------------------------------------------------- auth + data
+// The shop data (products + settings) starts loading right away, in parallel with the sign-in check.
+subscribeCatalog();
 onAuthStateChanged(auth, async (user) => {
   S.unsubs.forEach((u) => u());
   S.unsubs = [];
-  S.fishLoaded = false; S.settingsLoaded = false; S.shown = false;
   S.user = user;
   S.profile = null;
+  S.intKnown = !user;
   if (!user) {
     // Guests can browse the shop; sign in is asked only for cart / wishlist / interest.
     S.view = S.wantLogin ? "login" : "home";
     S.interested = false;
-    subscribe(null);
+    S.authDone = true;
     render();
+    maybeReady();
     return;
   }
   S.wantLogin = false;
   await loadProfile(user);
-  subscribe(user);
+  subscribeUser(user);
+  S.authDone = true;
   go(S.profile.address ? "home" : "address");
   if (!S.profile.address) window.hideSplash?.();
+  else maybeReady();
+  // Signed in after the shop was already showing (guest -> sign in): do what maybeReady would have done.
+  if (S.shown) { setTimeout(loadRatings, 400); if (S.pending) applyPending(); }
 });
 
 async function loadProfile(user) {
@@ -68,7 +75,7 @@ async function loadProfile(user) {
   } else {
     const p = S.pendingSignup || { name: "", phone: U.emailToPhone(user.email) };
     S.pendingSignup = null;
-    S.profile = { name: p.name, phone: p.phone };
+    S.profile = { name: p.name, phone: p.phone, ...(p.email ? { email: p.email } : {}) };
     try { await setDoc(ref, { ...S.profile, createdAt: serverTimestamp() }); } catch (e) { console.error(e); }
   }
   if (!S.profile.phone) S.profile.phone = U.emailToPhone(user.email);
@@ -76,7 +83,7 @@ async function loadProfile(user) {
 
 // The splash stays until the products and the settings are both here, so the shop never shows a half-built page.
 function maybeReady() {
-  if (S.shown || !S.fishLoaded || !S.settingsLoaded) return;
+  if (S.shown || !S.fishLoaded || !S.settingsLoaded || !S.authDone || !S.intKnown) return;
   S.shown = true;
   window.hideSplash?.();
   if (S.user) setTimeout(loadRatings, 400);
@@ -97,7 +104,7 @@ function askSignIn(kind, id) {
 // "I'm interested" card: shown only while every category is Coming soon.
 const allSoon = () => U.CAT_ORDER.every((c) => S.settings.catStatus?.[c] === "soon");
 function interestHtml() {
-  if (!allSoon()) return "";
+  if (!allSoon() || !S.intKnown) return "";
   if (S.interested) return `<div class="intcard"><div class="intok">✓ ${t("int.thanks")}</div></div>`;
   return `<div class="intcard"><div class="intt">${t("int.title")}</div>
     <button class="btn green" data-act="interest">${t("int.btn")}</button></div>`;
@@ -113,9 +120,9 @@ async function submitInterest() {
     S.interested = true; updateHome(); toast(t("int.thanks"));
   } catch (e) { console.error(e); toast(t("addr.saveFail")); }
 }
-function subscribe(user) {
+function subscribeCatalog() {
   const onErr = (e) => console.error(e);
-  S.unsubs.push(onSnapshot(collection(db, "fish"), (snap) => {
+  onSnapshot(collection(db, "fish"), (snap) => {
     S.fish = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
     S.pre = S.pre || {};
     S.fish.forEach((f) => U.fishThumbs(f).forEach((src) => { if (!S.pre[src]) { const im = new Image(); im.decoding = "async"; im.src = src; im.decode && im.decode().catch(() => {}); S.pre[src] = im; } }));
@@ -123,8 +130,8 @@ function subscribe(user) {
     if (S.deepP && S.fish.some((x) => x.id === S.deepP)) { const p = S.deepP; S.deepP = null; openProduct(p); } else
     refresh();
     maybeReady();
-  }, (e) => { console.error(e); S.fishLoaded = true; refresh(); maybeReady(); }));
-  S.unsubs.push(onSnapshot(doc(db, "settings", "app"), (s) => {
+  }, (e) => { console.error(e); S.fishLoaded = true; refresh(); maybeReady(); });
+  onSnapshot(doc(db, "settings", "app"), (s) => {
     S.settings = { ...U.DEFAULT_SETTINGS, ...(s.exists() ? s.data() : {}) };
     const top = /^#[0-9a-fA-F]{6}$/.test(S.settings.themeTop || "") ? S.settings.themeTop : "";
     if (top) document.documentElement.style.setProperty("--bg-top", top);
@@ -132,9 +139,12 @@ function subscribe(user) {
     S.settingsLoaded = true;
     refresh();
     maybeReady();
-  }, (e) => { onErr(e); S.settingsLoaded = true; maybeReady(); }));
-  if (!user) return;
-  getDoc(doc(db, "interested", user.uid)).then((s) => { S.interested = s.exists(); if (S.view === "home") updateHome(); }).catch(() => {});
+  }, (e) => { onErr(e); S.settingsLoaded = true; maybeReady(); });
+}
+function subscribeUser(user) {
+  const onErr = (e) => console.error(e);
+  getDoc(doc(db, "interested", user.uid)).then((s) => { S.interested = s.exists(); }).catch(() => {})
+    .then(() => { S.intKnown = true; if (S.view === "home") updateHome(); maybeReady(); });
   S.unsubs.push(onSnapshot(query(collection(db, "orders"), where("uid", "==", user.uid)), (snap) => {
     S.orders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     refresh();
@@ -219,7 +229,22 @@ function langChips() {
     `<button type="button" class="chip ${getLang() === c ? "on" : ""}" data-act="lang" data-v="${c}">${l}</button>`).join("")}</div>`;
 }
 
+function forgotHtml() {
+  const d = S.authDraft || {};
+  return `<div class="login">
+    <button type="button" class="btn sm ghost" data-act="forgot-back" style="align-self:flex-start">${t("forgot.back")}</button>
+    <img class="logo" src="images/logo.png" alt="Taajify">
+    <h3 style="margin:6px 0 0">${t("forgot.title")}</h3>
+    <div class="muted small">${t("forgot.hint")}</div>
+    <form id="forgot-form">
+      <label class="f">${t("login.email")}</label>
+      <input id="a-email" type="email" autocomplete="email" placeholder="${t("login.emailHint")}" value="${esc(d.email || "")}" required>
+      <div id="auth-msg"></div>
+      <button class="btn block mt" type="submit">${t("forgot.send")}</button>
+    </form></div>`;
+}
 function loginHtml() {
+  if (S.authMode === "forgot") return forgotHtml();
   const su = S.authMode === "signup";
   const d = S.authDraft;
   return `<div class="login">
@@ -235,6 +260,7 @@ function loginHtml() {
       ${su ? `<label class="f">${t("login.name")}</label><input id="a-name" type="text" autocomplete="name" value="${esc(d.name || "")}" required>` : ""}
       <label class="f">${t("login.phone")}</label>
       <input id="a-phone" type="tel" inputmode="numeric" maxlength="14" autocomplete="tel" placeholder="${t("login.phoneHint")}" value="${esc(d.phone || "")}" required>
+      ${su ? `<label class="f">${t("login.email")}</label><input id="a-email" type="email" autocomplete="email" placeholder="${t("login.emailHint")}" value="${esc(d.email || "")}" required>` : ""}
       <label class="f">${t("login.pw")}</label>
       <div class="pwwrap">
         <input id="a-pw" type="password" minlength="6" autocomplete="${su ? "new-password" : "current-password"}" placeholder="${su ? t("login.pwNew") : t("login.pw")}" value="${esc(d.pw || "")}" required>
@@ -244,6 +270,7 @@ function loginHtml() {
       </div>
       <div id="auth-msg"></div>
       <button class="btn block mt" type="submit">${su ? t("login.create") : t("login.login")}</button>
+      ${su ? "" : `<button type="button" class="btn sm ghost block mt-s" data-act="forgot">${t("login.forgot")}</button>`}
     </form>
   </div>`;
 }
@@ -265,16 +292,56 @@ async function doAuth() {
   try {
     if (su) {
       const name = val("a-name").trim();
+      const email = val("a-email").trim().toLowerCase();
       if (!name) { btn.disabled = false; return setAuthMsg(t("err.name")); }
-      S.pendingSignup = { name, phone };
-      await createUserWithEmailAndPassword(auth, U.phoneToEmail(phone), pw);
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { btn.disabled = false; return setAuthMsg(t("err.email2")); }
+      // A phone number can have one account only.
+      const taken = await getDoc(doc(db, "phoneIndex", phone)).then((s) => s.exists()).catch(() => false);
+      if (taken) { btn.disabled = false; return setAuthMsg(authErrorText({ code: "auth/email-already-in-use" })); }
+      S.pendingSignup = { name, phone, email };
+      await createUserWithEmailAndPassword(auth, email, pw);
+      // The phone number points to the email, so the customer can keep logging in with the phone number.
+      setDoc(doc(db, "phoneIndex", phone), { uid: auth.currentUser.uid, email, phone }).catch((e) => console.error(e));
     } else {
-      await signInWithEmailAndPassword(auth, U.phoneToEmail(phone), pw);
+      // Phone login: use the email linked to this number if there is one, else the old phone-based login.
+      const linked = await getDoc(doc(db, "phoneIndex", phone)).then((s) => (s.exists() ? s.data().email : null)).catch(() => null);
+      const tries = [...new Set([linked, U.phoneToEmail(phone)].filter(Boolean))];
+      let lastErr = null;
+      for (const em of tries) {
+        try { await signInWithEmailAndPassword(auth, em, pw); lastErr = null; break; } catch (e) { lastErr = e; if (!/invalid-credential|user-not-found|wrong-password|invalid-login/.test(e.code || "")) break; }
+      }
+      if (lastErr) throw lastErr;
     }
   } catch (e) {
     S.pendingSignup = null;
     btn.disabled = false;
     setAuthMsg(authErrorText(e));
+  }
+}
+
+async function doForgot() {
+  const email = val("a-email").trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return setAuthMsg(t("err.email2"));
+  const btn = document.querySelector("#forgot-form button[type=submit]");
+  btn.disabled = true;
+  try { await sendPasswordResetEmail(auth, email); } catch (e) { console.error(e); if (e.code === "auth/network-request-failed") { btn.disabled = false; return setAuthMsg(authErrorText(e)); } }
+  btn.disabled = false;
+  document.getElementById("auth-msg").innerHTML = `<div class="banner">${esc(t("forgot.sent"))}</div>`;
+}
+// Customers who signed up with only a phone number can add an email so "Forgot password" works for them.
+async function addProfileEmail() {
+  const email = val("pe-email").trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast(t("err.email2"));
+  try {
+    await verifyBeforeUpdateEmail(auth.currentUser, email);
+    const phone = S.profile?.phone || "";
+    await setDoc(doc(db, "phoneIndex", phone), { uid: S.user.uid, email, phone });
+    await setDoc(doc(db, "users", S.user.uid), { pendingEmail: email }, { merge: true });
+    S.profile = { ...S.profile, pendingEmail: email };
+    toast(t("pe.sent")); render();
+  } catch (e) {
+    console.error(e);
+    toast(e.code === "auth/requires-recent-login" ? t("pe.relogin") : authErrorText(e));
   }
 }
 
@@ -610,10 +677,19 @@ function loadFull(f) {
   getDoc(doc(db, "fishFull", f.id)).then((d) => {
     const im = d.exists() && Array.isArray(d.data().images) && d.data().images.length ? d.data().images : null;
     if (!im) return;
-    S.full[f.id] = im;
-    if (S.view === "product" && S.productId === f.id) render();
+    // Decode the big photos first so the swap from the small copy is instant, with no blur flash.
+    return Promise.all(im.map((src) => { const x = new Image(); x.src = src; return x.decode ? x.decode().catch(() => {}) : 0; })).then(() => {
+      S.full[f.id] = im;
+      if (S.view === "product" && S.productId === f.id) render();
+    });
   }).catch(() => { delete S.fullReq[f.id]; });
 }
+// Start fetching the big photos the moment a finger touches a product, before the page even opens.
+document.addEventListener("pointerdown", (e) => {
+  const c = e.target.closest && e.target.closest('[data-act="open"]');
+  const f = c && S.fish && S.fish.find((x) => x.id === c.dataset.id);
+  if (f) loadFull(f);
+}, { passive: true });
 function productHtml() {
   const back = `<button class="btn sm ghost" data-act="back">${t("prod.back")}</button>`;
   if (!S.fishLoaded) return `<div class="topbar">${back}</div><div class="center">${t("loading")}</div>`;
@@ -1058,6 +1134,10 @@ function profileHtml() {
         : `<div class="muted">${t("cart.noaddr")}</div>`}
       <div><button class="btn sm ghost mt-s" data-act="edit-address" data-back="profile">${a ? t("cart.editAddr") : t("cart.setAddr")}</button></div>
     </div>
+    ${S.user && /@taajify\.app$/.test(S.user.email || "") ? `<div class="box"><h3>${t("pe.title")}</h3><div class="muted small">${t("pe.hint")}</div>
+      ${S.profile?.pendingEmail ? `<div class="small mt-s">${t("pe.pending")} <b>${esc(S.profile.pendingEmail)}</b></div>` : ""}
+      <input id="pe-email" type="email" autocomplete="email" placeholder="${t("login.emailHint")}" class="mt-s">
+      <button class="btn sm mt-s" data-act="email-add">${t("pe.add")}</button></div>` : ""}
     <div class="box"><h3>${t("profile.language")}</h3>${langChips()}</div>
     ${wa.length === 10 ? `<a class="btn block light mt" target="_blank" rel="noopener" href="https://wa.me/91${wa}">${t("profile.wa")}</a>` : ""}
     <button class="btn block ghost mt" data-act="logout">${t("profile.logout")}</button>`;
@@ -1128,6 +1208,12 @@ async function saveAddress() {
   try {
     await setDoc(doc(db, "users", S.user.uid), { name, phone: S.profile.phone, address: clean }, { merge: true });
     S.profile = { ...S.profile, name, address: clean };
+    if (S.interested === true) {
+      // Keep the "I'm interested" record in step with the address the customer just saved.
+      updateDoc(doc(db, "interested", S.user.uid), {
+        name, phone: S.profile.phone || "", area: [clean.room, clean.area].filter(Boolean).join(", ").slice(0, 280), lat: clean.lat ?? null, lng: clean.lng ?? null
+      }).catch((e) => console.error(e));
+    }
     S.addrDraft = null;
     toast(t("addr.saved"));
     const back = S.returnTo;
@@ -1153,6 +1239,9 @@ document.addEventListener("click", (e) => {
     case "guest-back": S.pending = null; S.wantLogin = false; go("home"); break;
     case "interest": submitInterest(); break;
     case "nav": if (d.v === "address") S.addrDraft = null; go(d.v); break;
+    case "forgot": S.authDraft = readAuth(); S.authMode = "forgot"; render(); break;
+    case "forgot-back": S.authMode = "login"; render(); break;
+    case "email-add": addProfileEmail(); break;
     case "authmode": S.authDraft = readAuth(); S.authMode = d.v; render(); break;
     case "lang": S.authDraft = readAuth(); setLang(d.v); render(); break;
     case "cat": S.cat = d.v; updateHome(); break;
@@ -1279,6 +1368,7 @@ document.addEventListener("change", (e) => {
 
 document.addEventListener("submit", (e) => {
   if (e.target.id === "auth-form") { e.preventDefault(); doAuth(); }
+  if (e.target.id === "forgot-form") { e.preventDefault(); doForgot(); }
 });
 
 U.registerSW();

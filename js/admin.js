@@ -48,7 +48,7 @@ function initAdmin() {
     orders: [], fish: [], settings: { ...U.DEFAULT_SETTINGS }, partners: [], cancelled: [],
     dirty: false, orderUnsub: null, unsubs: [],
     pdocs: {}, future: [], futureFrom: U.addDays(U.firstBookingDate(), 1), fPick: "", futureUnsub: null, formImgs: [],
-    dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish", interested: [], customers: null, cq: ""
+    dDate: U.istDate(0), delivered: [], delUnsub: null, todayOrders: [], mCat: "fish", interested: [], idate: "", iall: false, customers: null, cq: ""
   };
 
   // "New" badges: ids the admin has already seen are remembered in this browser.
@@ -620,10 +620,23 @@ function initAdmin() {
       <div class="small muted">${extra}</div></div>`;
   }
   const dayText = (x) => (createdMs(x) ? timeLabel(createdMs(x)) : "date not recorded");
+  const istDay = (ms) => new Date(ms + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  function interestedList() {
+    if (A.iall) return A.interested;
+    const d = A.idate || U.istDate(0);
+    // An entry whose server time has not arrived yet (createdMs = 0) is brand new, so it counts as today.
+    return A.interested.filter((p) => (createdMs(p) ? istDay(createdMs(p)) : U.istDate(0)) === d);
+  }
   function interestedTab() {
-    if (!A.interested.length) return `<div class="box muted">No one has tapped "I'm interested" yet. It appears on the customer home page while every category is Coming soon.</div>`;
-    return `<div class="row mt-s" style="justify-content:space-between"><b>${A.interested.length} interested</b><button class="btn sm ghost" data-act="csv-int">Download CSV</button></div>`
-      + A.interested.map((p) => personCard(p, "Interested on " + dayText(p))).join("");
+    const d = A.idate || U.istDate(0);
+    const list = interestedList();
+    return `<div class="box row wrap" style="gap:8px;align-items:center">
+        <b>Date</b><input type="date" id="idate" value="${d}" max="${U.istDate(0)}" style="width:auto">
+        <button class="btn sm light" data-act="int-today">Today</button>
+        <button class="btn sm ${A.iall ? "" : "ghost"}" data-act="int-all">All dates</button></div>
+      <div class="row mt-s" style="justify-content:space-between"><b>${list.length} interested${A.iall ? " (all dates)" : " on " + d}</b>${list.length ? `<button class="btn sm ghost" data-act="csv-int">Download CSV</button>` : ""}</div>`
+      + (list.length ? list.map((p) => personCard(p, "Interested on " + dayText(p))).join("")
+        : `<div class="box muted mt-s">${A.interested.length ? "No one on this date. Pick another date or tap All dates." : `No one has tapped "I'm interested" yet. It appears on the customer home page while every category is Coming soon.`}</div>`);
   }
   async function loadCustomers() {
     try {
@@ -646,6 +659,10 @@ function initAdmin() {
       <button class="btn sm ghost" data-act="customers-reload">Refresh</button><button class="btn sm ghost" data-act="csv-cust">CSV</button></div>
       <div id="clist">${customersListHtml()}</div>`;
   }
+  $content.addEventListener("change", (e) => {
+    if (e.target.id !== "idate" || !e.target.value) return;
+    A.idate = e.target.value; A.iall = false; render();
+  });
   $content.addEventListener("input", (e) => {
     if (e.target.id !== "cq") return;
     A.cq = e.target.value;
@@ -891,7 +908,9 @@ function initAdmin() {
     switch (d.act) {
       case "tab": A.tab = d.v; if (d.v === "future") subFuture(); if (d.v === "delivered") subDelivered(); if (d.v === "customers") loadCustomers(); render(); break;
       case "customers-reload": loadCustomers(); break;
-      case "csv-int": downloadPeople("interested", A.interested); break;
+      case "csv-int": downloadPeople("interested", interestedList()); break;
+      case "int-today": A.idate = ""; A.iall = false; render(); break;
+      case "int-all": A.iall = !A.iall; render(); break;
       case "csv-cust": downloadPeople("customers", filteredCustomers()); break;
       case "shift": setDate(shiftDate(Number(d.n))); break;
       case "today": setDate(U.istDate(Number(d.n))); break;
